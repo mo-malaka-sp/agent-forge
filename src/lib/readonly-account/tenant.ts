@@ -407,11 +407,16 @@ async function chooseAccountSource(client: Client): Promise<{
   };
 }
 
-// Helpdesk digit-token reset is tenant-wide. The back desk needs it to issue reset codes.
-// Turns it on only when it is off, then reads it back to confirm.
+// Helpdesk reset codes (digit tokens) are off by default and can only be enabled through the API.
+// Path and values follow the Test Drive onboarding runbook (Step 1). Turns it on only when it is
+// off, then reads it back to confirm.
+export const PASSWORD_ORG_CONFIG_PATH = "/v2025/password-org-config";
+export const DIGIT_TOKEN_DURATION_MINUTES = 60;
+export const DIGIT_TOKEN_LENGTH = 6;
+
 async function ensureDigitTokenEnabled(client: Client): Promise<SetupStep> {
   const label = "Digit-token reset";
-  const current = record(await client.request("GET", "/password-org-config/v1"));
+  const current = record(await client.request("GET", PASSWORD_ORG_CONFIG_PATH));
   if (current.digitTokenEnabled === true) {
     return {
       label,
@@ -419,12 +424,20 @@ async function ensureDigitTokenEnabled(client: Client): Promise<SetupStep> {
       detail: `${String(current.digitTokenLength ?? "")}-digit codes, valid ${String(current.digitTokenDurationMinutes ?? "")} min`,
     };
   }
-  await client.request("PUT", "/password-org-config/v1", { digitTokenEnabled: true });
-  const confirmed = record(await client.request("GET", "/password-org-config/v1"));
+  await client.request("PUT", PASSWORD_ORG_CONFIG_PATH, {
+    digitTokenEnabled: true,
+    digitTokenDurationMinutes: DIGIT_TOKEN_DURATION_MINUTES,
+    digitTokenLength: DIGIT_TOKEN_LENGTH,
+  });
+  const confirmed = record(await client.request("GET", PASSWORD_ORG_CONFIG_PATH));
   if (confirmed.digitTokenEnabled !== true) {
     throw new Error("SailPoint did not keep digit-token reset on after the update.");
   }
-  return { label, status: "updated", detail: "Enabled" };
+  return {
+    label,
+    status: "updated",
+    detail: `Enabled: ${DIGIT_TOKEN_LENGTH}-digit codes, valid ${DIGIT_TOKEN_DURATION_MINUTES} min`,
+  };
 }
 
 export async function setupTenant(client: Client): Promise<SetupResult> {

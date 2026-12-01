@@ -72,7 +72,7 @@ const TESTDRIVE_SCHEMA = {
   attributes: ["givenName", "familyName", "e-mail", "type", "status"].map((name) => ({ name })),
 };
 const BASE_ROUTES: Record<string, Route> = {
-  "GET /password-org-config/v1": () => ({ digitTokenEnabled: true, digitTokenLength: 6, digitTokenDurationMinutes: 5 }),
+  "GET /v2025/password-org-config": () => ({ digitTokenEnabled: true, digitTokenLength: 6, digitTokenDurationMinutes: 60 }),
   'GET /sources/v1?filters=name eq "TestDriveUsers"': () => [SOURCE],
   'GET /sources/v1?filters=name eq "IdentityNow"': () => [{ id: "src-idn", name: "IdentityNow" }],
   "GET /identity-profiles/v1": () => [
@@ -240,8 +240,8 @@ describe("read-only tenant setup", () => {
       "GET /identity-profiles/v1/profile-1/lifecycle-states": () => [
         { id: "state-active", technicalName: "active", enabled: true },
       ],
-      "GET /password-org-config/v1": () => ({ digitTokenEnabled: enabled, digitTokenLength: 6, digitTokenDurationMinutes: 5 }),
-      "PUT /password-org-config/v1": () => {
+      "GET /v2025/password-org-config": () => ({ digitTokenEnabled: enabled, digitTokenLength: 6, digitTokenDurationMinutes: 60 }),
+      "PUT /v2025/password-org-config": () => {
         enabled = true;
         return { digitTokenEnabled: true };
       },
@@ -250,8 +250,8 @@ describe("read-only tenant setup", () => {
     assert.equal(result.ok, true);
     const step = result.steps.find((item) => item.label === "Digit-token reset");
     assert.equal(step?.status, "updated");
-    const put = calls.find((call) => call.method === "PUT" && call.path === "/password-org-config/v1");
-    assert.deepEqual(put?.body, { digitTokenEnabled: true });
+    const put = calls.find((call) => call.method === "PUT" && call.path === "/v2025/password-org-config");
+    assert.deepEqual(put?.body, { digitTokenEnabled: true, digitTokenDurationMinutes: 60, digitTokenLength: 6 });
   });
 
   it("does not write the digit-token setting when it is already on", async () => {
@@ -263,7 +263,7 @@ describe("read-only tenant setup", () => {
     });
     const result = await setupTenant(client);
     assert.equal(result.ok, true);
-    assert.equal(calls.some((call) => call.method === "PUT" && call.path === "/password-org-config/v1"), false);
+    assert.equal(calls.some((call) => call.method === "PUT" && call.path === "/v2025/password-org-config"), false);
   });
 
   it("stops setup when SailPoint does not keep digit-token reset on", async () => {
@@ -272,8 +272,8 @@ describe("read-only tenant setup", () => {
       "GET /identity-profiles/v1/profile-1/lifecycle-states": () => [
         { id: "state-active", technicalName: "active", enabled: true },
       ],
-      "GET /password-org-config/v1": () => ({ digitTokenEnabled: false }),
-      "PUT /password-org-config/v1": () => ({ digitTokenEnabled: false }),
+      "GET /v2025/password-org-config": () => ({ digitTokenEnabled: false }),
+      "PUT /v2025/password-org-config": () => ({ digitTokenEnabled: false }),
     });
     const result = await setupTenant(client);
     assert.equal(result.ok, false);
