@@ -1095,6 +1095,7 @@ REASON: Tenant unavailable.
         throw new Error("AccessDeniedException: not authorized to perform dynamodb:GetItem");
       },
       put: async () => undefined,
+      create: async () => true,
       delete: async () => undefined,
       list: async () => [],
     };
@@ -1480,5 +1481,105 @@ describe("Asana Slack DM", () => {
       }),
       /still being set up/,
     );
+  });
+});
+
+// One store shared by every server, as the DynamoDB table is in production.
+function sharedClaims(): SafPocStore {
+  const docs = new Map<string, unknown>();
+  return {
+    get: async <T>(key: string) => (docs.get(key) as T | undefined) ?? null,
+    put: async <T>(key: string, value: T) => {
+      docs.set(key, value);
+    },
+    create: async <T>(key: string, value: T) => {
+      if (docs.has(key)) {
+        return false;
+      }
+      docs.set(key, value);
+      return true;
+    },
+    delete: async (key: string) => {
+      docs.delete(key);
+    },
+    list: async () => [],
+  };
+}
+
+describe("Asana one sender per task", () => {
+  it("issues one code and sends one DM when two servers both find the same account", async () => {
+    const claims = sharedClaims();
+    const { client, calls } = fakeTenant({
+      ...READY_ROUTES,
+      ...WAITING_ACCOUNT,
+      "POST /v2025/generate-password-reset-token/digit": () => ({ digitToken: "261856" }),
+    });
+    const slack = slackFetch();
+    const first = memoryStore([waitingJob()]);
+    const second = memoryStore([{ ...waitingJob(), createdAt: "2026-12-01T10:05:00.000Z" }]);
+    const shared = {
+      token: "asana-token",
+      client,
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch([], { notes: SLACK_NOTES }) as typeof fetch,
+      slack: slack.options,
+      claims,
+    };
+    await tickAsanaAccounts({ ...shared, store: first });
+    await tickAsanaAccounts({ ...shared, store: second });
+    assert.equal(calls.filter((call) => call.path.includes("generate-password-reset-token")).length, 1);
+    assert.equal(slack.calls.filter((call) => call.method === "chat.postMessage").length, 1);
+    const stopped = second.load()[0];
+    assert.equal(stopped?.commented, true);
+    assert.match(stopped?.detail ?? "", /Another server is handling this task/);
+  });
+
+  it("does not issue a code for a task that is already Implemented", async () => {
+    const updates: unknown[] = [];
+    const { client, calls } = fakeTenant({ ...READY_ROUTES, ...WAITING_ACCOUNT });
+    const slack = slackFetch();
+    const [status] = await tickAsanaAccounts({
+      token: "asana-token",
+      client,
+      store: memoryStore([waitingJob()]),
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch([], { taskType: "Implemented", updates }) as typeof fetch,
+      slack: slack.options,
+      claims: sharedClaims(),
+    });
+    assert.equal(status?.done, true);
+    assert.equal(status?.failed, false);
+    assert.match(status?.detail ?? "", /already Implemented/);
+    assert.equal(calls.filter((call) => call.path.includes("generate-password-reset-token")).length, 0);
+    assert.equal(slack.calls.length, 0);
+    assert.equal(updates.length, 0);
+  });
+
+  it("waits, without a code or a decline, when Asana cannot read the task status", async () => {
+    const updates: unknown[] = [];
+    const { client, calls } = fakeTenant({ ...READY_ROUTES, ...WAITING_ACCOUNT });
+    const slack = slackFetch();
+    const base = asanaFetch([], { updates });
+    const unreadable: typeof fetch = async (url, init) => {
+      const isTaskRead = String(url).includes("/tasks/") && (init?.method ?? "GET") === "GET";
+      return isTaskRead ? new Response("unavailable", { status: 500 }) : base(url, init);
+    };
+    const [status] = await tickAsanaAccounts({
+      token: "asana-token",
+      client,
+      store: memoryStore([waitingJob()]),
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: unreadable,
+      slack: slack.options,
+      claims: sharedClaims(),
+    });
+    assert.equal(status?.done, false);
+    assert.equal(status?.failed, false);
+    assert.equal(calls.filter((call) => call.path.includes("generate-password-reset-token")).length, 0);
+    assert.equal(slack.calls.length, 0);
+    assert.equal(updates.length, 0);
   });
 });

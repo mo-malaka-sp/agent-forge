@@ -21,6 +21,8 @@ export interface StoredDocument<T = unknown> {
 export interface SafPocStore {
   get<T>(key: string): Promise<T | null>;
   put<T>(key: string, value: T): Promise<void>;
+  // Writes only when the key does not exist yet. Returns false when it already exists.
+  create<T>(key: string, value: T): Promise<boolean>;
   delete(key: string): Promise<void>;
   list<T>(prefix: string): Promise<Array<StoredDocument<T>>>;
 }
@@ -66,6 +68,23 @@ export function createDynamoStore(
           },
         }),
       );
+    },
+    async create<T>(key: string, value: T) {
+      try {
+        await client.send(
+          new PutCommand({
+            TableName: tableName,
+            Item: { pk: PARTITION, sk: key, value, updatedAt: new Date().toISOString() },
+            ConditionExpression: "attribute_not_exists(sk)",
+          }),
+        );
+        return true;
+      } catch (error) {
+        if (error instanceof Error && error.name === "ConditionalCheckFailedException") {
+          return false;
+        }
+        throw error;
+      }
     },
     async delete(key: string) {
       await client.send(
@@ -123,6 +142,16 @@ export function createFileStore(filePath: string): SafPocStore {
         const state = read();
         state[key] = { key, value, updatedAt: new Date().toISOString() };
         write(state);
+      }),
+    create: <T>(key: string, value: T) =>
+      enqueue(async () => {
+        const state = read();
+        if (state[key]) {
+          return false;
+        }
+        state[key] = { key, value, updatedAt: new Date().toISOString() };
+        write(state);
+        return true;
       }),
     delete: (key: string) =>
       enqueue(async () => {

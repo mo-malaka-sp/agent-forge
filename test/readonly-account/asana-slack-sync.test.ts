@@ -32,6 +32,13 @@ function memoryStore(): SafPocStore {
     async put<T>(key: string, value: T) {
       docs.set(key, value);
     },
+    async create<T>(key: string, value: T) {
+      if (docs.has(key)) {
+        return false;
+      }
+      docs.set(key, value);
+      return true;
+    },
     async delete(key: string) {
       docs.delete(key);
     },

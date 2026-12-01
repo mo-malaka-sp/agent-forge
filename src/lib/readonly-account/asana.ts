@@ -17,6 +17,7 @@ import {
   findSectionGid,
 } from "@/lib/readonly-account/asana-webhook";
 import { type DmResult, type SlackDmOptions, sendTestDriveDm, slackUserIdFromNotes } from "@/lib/readonly-account/slack-dm";
+import { getSafPocStore, type SafPocStore } from "@/lib/saf-poc/storage";
 import {
   activateTestAccount,
   createTestAccount,
@@ -115,6 +116,8 @@ type AsanaCallOptions = {
   desk?: AsanaDeskConfig;
   discoveryIntervalMs?: number;
   slack?: SlackDmOptions;
+  // Shared store for the per-task claim. Defaults to the deployed table, or none locally.
+  claims?: SafPocStore | null;
 };
 
 export type LeadSe = {
@@ -427,6 +430,20 @@ async function advanceJob(
   if (job.commented) {
     return job;
   }
+  // Before the first code is issued, make sure this task is not already finished and that
+  // no other server holds it. Several servers can each know about the same account.
+  if (!job.resetCode && !job.dmSentAt) {
+    const gate = await gateFirstCode(job, options);
+    if (gate.action === "stop") {
+      job.commented = true;
+      job.detail = gate.detail;
+      persistJob(store, job);
+      return job;
+    }
+    if (gate.action === "wait") {
+      return job;
+    }
+  }
   const result = await activateTestAccount(options.client, {
     ...job.refs,
     userId: job.user.id,
@@ -559,6 +576,57 @@ export async function resendAsanaDm(taskGid: string, options: AsanaCallOptions =
     persistJob(store, job);
     return statusOf(job);
   });
+}
+
+type FirstCodeGate = { action: "proceed" } | { action: "stop"; detail: string } | { action: "wait" };
+
+// A task that is already Implemented gets no new code, even if a server finds its account
+// in the tenant with no local job. The claim stops two servers from both sending the code.
+async function gateFirstCode(
+  job: AsanaAccountJob,
+  options: AsanaCallOptions & { desk: AsanaDeskConfig },
+): Promise<FirstCodeGate> {
+  let current: string;
+  try {
+    current = await describeTaskStatus(job.asanaTaskGid, {
+      token: options.token,
+      fetchImpl: options.fetchImpl,
+      projectGid: options.projectGid,
+      desk: options.desk,
+    });
+  } catch {
+    // A temporary Asana error pauses the job. Declining the task here would be wrong.
+    return { action: "wait" };
+  }
+  if (current.trim().toLowerCase() === options.desk.doneStatus.trim().toLowerCase()) {
+    return { action: "stop", detail: `The task is already ${options.desk.doneStatus}. No code was issued.` };
+  }
+  const store = claimStore(options);
+  if (!store) {
+    return { action: "proceed" };
+  }
+  const key = `ASANA_DM_CLAIM#${job.asanaTaskGid}`;
+  const owner = job.createdAt;
+  try {
+    const created = await store.create(key, { owner, claimedAt: new Date().toISOString() });
+    if (created || (await store.get<{ owner?: string }>(key))?.owner === owner) {
+      return { action: "proceed" };
+    }
+  } catch {
+    return { action: "wait" };
+  }
+  return {
+    action: "stop",
+    detail: "Another server is handling this task. The access details are sent from there.",
+  };
+}
+
+function claimStore(options: AsanaCallOptions): SafPocStore | null {
+  if (options.claims !== undefined) {
+    return options.claims;
+  }
+  // Only a deployed server shares state between instances. Locally there is one process.
+  return process.env.SAF_POC_TABLE_NAME?.trim() ? getSafPocStore() : null;
 }
 
 async function failTask(
