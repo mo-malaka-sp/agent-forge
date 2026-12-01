@@ -12,7 +12,7 @@ export default function ReadonlyAccountPage() {
         </h1>
         <p className="max-w-3xl text-sm text-zinc-600 dark:text-zinc-400">
           Create a sign-in user on the TestDriveUsers source. The account type is TestDrive,
-          and the ReadOnly-Admins role grants SAF Admin to those accounts. Slack replies for POC
+          and each identity is given the idn:saf-read-only-admin capability when it is activated. Slack replies for POC
           requests live on SAF POC Tracker, which uses a different Asana project.
         </p>
       </section>

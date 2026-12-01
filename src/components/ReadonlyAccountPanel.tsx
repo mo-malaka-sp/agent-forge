@@ -236,8 +236,6 @@ export function ReadonlyAccountPanel() {
       });
       setCreated(result);
       let processed = false;
-      let passwordSet = false;
-      let passwordError: string | null = null;
       let inviteSent = false;
       let inviteError: string | null = null;
       for (let attempt = 0; attempt < MAX_POLLS; attempt += 1) {
@@ -247,9 +245,6 @@ export function ReadonlyAccountPanel() {
           userId: result.user.id,
           accountName: result.refs.accountNameIsEmail ? result.user.email : result.user.id,
           taskId: result.taskId,
-          password: result.user.password,
-          passwordSet,
-          passwordError,
           redirectEmail: result.emailRedirect ?? "",
           inviteSent,
           inviteError,
@@ -257,8 +252,6 @@ export function ReadonlyAccountPanel() {
           processed,
         });
         processed = next.processed;
-        passwordSet = next.passwordSet;
-        passwordError = next.passwordError;
         inviteSent = next.inviteSent;
         inviteError = next.inviteError;
         setActivation(next);
@@ -287,8 +280,8 @@ export function ReadonlyAccountPanel() {
           <div className="space-y-1">
             <h2 className="text-sm font-medium">1. Set up tenant</h2>
             <p className="text-xs text-zinc-600 dark:text-zinc-400">
-              Makes sure the active lifecycle state and the ReadOnly-Admins role exist. Safe to
-              run again.
+              Makes sure the active lifecycle state exists. Read-only access is granted to each
+              identity when it is activated. Safe to run again.
             </p>
           </div>
           <button
@@ -355,10 +348,6 @@ export function ReadonlyAccountPanel() {
               <dd className="break-all font-mono">{created.user.email}</dd>
               <dt className="text-zinc-500">Tenant emails</dt>
               <dd className="break-all font-mono">{created.emailRedirect ?? "unchanged"}</dd>
-              <dt className="text-zinc-500">Password</dt>
-              <dd className="font-mono">
-                {activation?.passwordError ? "not set" : created.user.password}
-              </dd>
               <dt className="text-zinc-500">Account task</dt>
               <dd className="break-all font-mono">{created.taskId ?? "not returned"}</dd>
               <dt className="text-zinc-500">Lifecycle</dt>
@@ -371,8 +360,8 @@ export function ReadonlyAccountPanel() {
                     ? "enabled"
                     : "disabled"}
               </dd>
-              <dt className="text-zinc-500">ReadOnly-Admins</dt>
-              <dd>{activation?.roleAssigned ? "assigned" : "not yet"}</dd>
+              <dt className="text-zinc-500">Read-only access</dt>
+              <dd>{activation?.roleAssigned ? "granted" : "not yet"}</dd>
             </dl>
           ) : null}
           {activation ? (
@@ -385,11 +374,6 @@ export function ReadonlyAccountPanel() {
           {timedOut ? (
             <p className="text-xs text-amber-700 dark:text-amber-300">
               Still not complete after two minutes. Check the identity in the tenant.
-            </p>
-          ) : null}
-          {activation?.done && !activation.passwordError ? (
-            <p className="text-xs text-zinc-600 dark:text-zinc-400">
-              Sign in with the username and password shown above.
             </p>
           ) : null}
         </section>

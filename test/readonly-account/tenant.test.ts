@@ -1,11 +1,9 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync, privateDecrypt, constants } from "node:crypto";
 import { describe, it } from "node:test";
 
 import {
   activateTestAccount,
   createTestAccount,
-  encryptPassword,
   generateTestUser,
   NAME_LISTS,
   leadSePlusAddress,
@@ -13,6 +11,7 @@ import {
   pickUniqueRequestedUser,
   pickUniqueUser,
   roleMembership,
+  rolePatch,
   setupTenant,
 } from "@/lib/readonly-account/tenant";
 import { createSailPointClient, type SailPointSetupConfig } from "@/lib/saf-poc/sailpoint";
@@ -167,25 +166,13 @@ describe("read-only test account generation", () => {
     const user = generateTestUser(2);
     const plain = generateTestUser(0, () => 0);
     assert.equal(plain.id, "maya.chen");
-    assert.equal(plain.password, "TestDrive9!");
     assert.match(user.id, /^[a-z]+\.[a-z]+[2-9]{2}$/);
     assert.equal(user.email, `${user.id}@testmail.identitysoon.com`);
-    assert.match(user.password, /^TestDrive[2-9]{2}!$/);
     assert.equal(user.name, `${user.givenName} ${user.familyName}`);
     for (const name of [...NAME_LISTS.first, ...NAME_LISTS.last]) {
       assert.doesNotMatch(name, /(.)\1/, name);
     }
     assert.doesNotMatch(NAME_LISTS.digits, /[01]/);
-  });
-
-  it("encrypts a password with the SailPoint RSA padding", () => {
-    const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
-    const encrypted = encryptPassword(publicKey.export({ type: "spki", format: "pem" }).toString(), "TestDrive25!");
-    const decrypted = privateDecrypt(
-      { key: privateKey, padding: constants.RSA_PKCS1_PADDING },
-      Buffer.from(encrypted, "base64"),
-    );
-    assert.equal(decrypted.toString(), "TestDrive25!");
   });
 
   it("regenerates when the id or email is already used", async () => {
@@ -214,61 +201,24 @@ describe("read-only test account generation", () => {
 });
 
 describe("read-only tenant setup", () => {
-  it("creates the active state and role for TestDrive accounts", async () => {
+  it("creates the active state and skips the role in capability mode", async () => {
     const { client, calls } = fakeTenant({
       ...BASE_ROUTES,
       "GET /identity-profiles/v1/profile-1/lifecycle-states": () => [],
       "POST /identity-profiles/v1/profile-1/lifecycle-states": () => ({ id: "state-active" }),
-      'GET /roles/v1?filters=name eq "ReadOnly-Admins"': () => [],
-      "POST /roles/v1": () => ({ id: "role-1" }),
     });
     const result = await setupTenant(client);
     assert.equal(result.ok, true);
-    const role = calls.find((call) => call.method === "POST" && call.path === "/roles/v1");
-    assert.deepEqual(role?.body, {
-      name: "ReadOnly-Admins",
-      description:
-        "Grants SAF Admin to TestDriveUsers accounts whose type is TestDrive.",
-      owner: { type: "IDENTITY", id: "owner-1", name: "Admin" },
-      enabled: true,
-      requestable: false,
-      accessProfiles: [],
-      entitlements: [{ type: "ENTITLEMENT", id: "ent-saf" }],
-      membership: roleMembership("src-td"),
-    });
     assert.deepEqual(
       result.steps.map((step) => step.status),
-      ["found", "found", "created", "found", "created"],
+      ["found", "found", "created", "ok"],
     );
-  });
-
-  it("repairs an existing role without recreating it", async () => {
-    const { client, calls } = fakeTenant({
-      ...BASE_ROUTES,
-      "GET /identity-profiles/v1/profile-1/lifecycle-states": () => [
-        { id: "state-active", technicalName: "active", enabled: true },
-      ],
-      'GET /roles/v1?filters=name eq "ReadOnly-Admins"': () => [
-        { id: "role-1", name: "ReadOnly-Admins" },
-      ],
-      "GET /roles/v1/role-1": () => ({
-        id: "role-1",
-        name: "ReadOnly-Admins",
-        enabled: false,
-        entitlements: [{ id: "ent-saf" }],
-        membership: null,
-      }),
-      "PATCH /roles/v1/role-1": () => ({ id: "role-1" }),
-    });
-    const result = await setupTenant(client);
-    assert.equal(result.ok, true);
-    const patch = calls.find((call) => call.method === "PATCH");
-    assert.deepEqual(patch?.body, [
-      { op: "replace", path: "/enabled", value: true },
-      { op: "replace", path: "/membership", value: roleMembership("src-td") },
-    ]);
     assert.equal(
-      calls.some((call) => call.method === "POST" && call.path !== "/oauth/token"),
+      calls.some((call) => call.path.startsWith("/roles/") || call.path.startsWith("/entitlements/")),
+      false,
+    );
+    assert.equal(
+      calls.some((call) => call.method === "POST" && call.path === "/roles/v1"),
       false,
     );
   });
@@ -284,16 +234,11 @@ describe("read-only tenant setup", () => {
 });
 
 describe("read-only account creation", () => {
-  it("uses the SAF Admin entitlement source instead of listing IdentityNow", async () => {
-    const routes = { ...BASE_ROUTES };
-    delete routes['GET /sources/v1?filters=name eq "IdentityNow"'];
+  it("finds the IdentityNow source by name and never reads the SAF Admin entitlement", async () => {
     const { client, calls } = fakeTenant({
-      ...routes,
+      ...BASE_ROUTES,
       "GET /identity-profiles/v1/profile-1/lifecycle-states": () => [
         { id: "state-active", technicalName: "active", enabled: true },
-      ],
-      'GET /roles/v1?filters=name eq "ReadOnly-Admins"': () => [
-        { id: "role-1", name: "ReadOnly-Admins", enabled: true },
       ],
       "GET /accounts/v1": () => [],
       "GET /identities/v1": () => [],
@@ -307,10 +252,15 @@ describe("read-only account creation", () => {
     assert.equal(attributes?.status, "active");
     assert.equal(attributes?.sourceId, "src-td");
     assert.equal(result.user.name, "Maya Chen");
-    assert.equal(result.refs.identityNowSourceId, "src-idn");
+    // IdentityNow is not listed as a source; its id comes from the identity during activation.
+    assert.equal(result.refs.identityNowSourceId, "");
     assert.equal(result.emailRedirect, null);
     assert.equal(
-      calls.some((call) => call.path.includes("IdentityNow")),
+      calls.some((call) => call.path.startsWith("/entitlements/")),
+      false,
+    );
+    assert.equal(
+      calls.some((call) => call.path.startsWith("/roles/")),
       false,
     );
     assert.equal(
@@ -408,7 +358,132 @@ describe("read-only account activation", () => {
     assert.equal(result.done, false);
   });
 
-  it("processes, activates, and enables the identity until the role is assigned", async () => {
+  it("reads the IdentityNow source id from the identity's own accounts", async () => {
+    const { client, calls } = fakeTenant({
+      "POST /identities/v1/process": () => ({ id: "task-1" }),
+      'GET /accounts/v1?filters=sourceId eq "src-admins" and nativeIdentity eq "maya.chen42"':
+        () => [{ id: "acct-1", nativeIdentity: "maya.chen42", identityId: "ident-1" }],
+      'GET /v3/accounts?filters=identityId eq "ident-1"': () => [
+        { id: "td-1", sourceId: "src-td", sourceName: "TestDriveUsers" },
+        { id: "idn-1", sourceId: "src-idn", sourceName: "IdentityNow" },
+      ],
+      'GET /accounts/v1?filters=identityId eq "ident-1" and sourceId eq "src-idn"': () => [
+        { id: "idn-1", disabled: false },
+      ],
+      "GET /identities/v1/ident-1": () => ({
+        id: "ident-1",
+        alias: "maya.chen42",
+        lifecycleState: { stateName: "active" },
+      }),
+      "GET /auth-users/v1/ident-1": () => ({
+        id: "ident-1",
+        capabilities: ["idn:saf-read-only-admin"],
+      }),
+    });
+    const result = await activateTestAccount(client, { ...input, identityNowSourceId: "" });
+    assert.equal(result.done, true);
+    assert.equal(result.accountEnabled, true);
+    assert.equal(
+      calls.some((call) => call.path.includes('sourceId eq "src-idn"')),
+      true,
+    );
+  });
+
+  it("waits, without failing, when the identity has no IdentityNow account yet", async () => {
+    const { client } = fakeTenant({
+      "POST /identities/v1/process": () => ({ id: "task-1" }),
+      'GET /accounts/v1?filters=sourceId eq "src-admins" and nativeIdentity eq "maya.chen42"':
+        () => [{ id: "acct-1", nativeIdentity: "maya.chen42", identityId: "ident-1" }],
+      'GET /v3/accounts?filters=identityId eq "ident-1"': () => [
+        { id: "td-1", sourceId: "src-td", sourceName: "TestDriveUsers" },
+      ],
+      "GET /identities/v1/ident-1": () => ({
+        id: "ident-1",
+        alias: "maya.chen42",
+        lifecycleState: { stateName: "active" },
+      }),
+      "GET /auth-users/v1/ident-1": () => ({
+        id: "ident-1",
+        capabilities: ["idn:saf-read-only-admin"],
+      }),
+    });
+    const result = await activateTestAccount(client, { ...input, identityNowSourceId: "" });
+    assert.equal(result.done, false);
+    assert.equal(result.accountEnabled, null);
+  });
+
+  it("patches the read-only capability once, keeps existing capabilities, then finishes", async () => {
+    const { client, calls } = fakeTenant({
+      "POST /identities/v1/process": () => ({ id: "task-1" }),
+      'GET /accounts/v1?filters=sourceId eq "src-admins" and nativeIdentity eq "maya.chen42"':
+        () => [{ id: "acct-1", nativeIdentity: "maya.chen42", identityId: "ident-1" }],
+      'GET /accounts/v1?filters=identityId eq "ident-1" and sourceId eq "src-idn"': () => [
+        { id: "idn-1", disabled: false },
+      ],
+      "GET /identities/v1/ident-1": () => ({
+        id: "ident-1",
+        alias: "maya.chen42",
+        lifecycleState: { stateName: "active" },
+      }),
+      "GET /auth-users/v1/ident-1": () => ({ id: "ident-1", capabilities: ["HELPDESK"] }),
+      "PATCH /auth-users/v1/ident-1": () => ({}),
+    });
+    const result = await activateTestAccount(client, input);
+    assert.equal(result.done, true);
+    assert.equal(result.roleAssigned, true);
+    const patches = calls.filter((call) => call.method === "PATCH");
+    assert.equal(patches.length, 1);
+    assert.deepEqual(patches[0].body, [
+      { op: "replace", path: "/capabilities", value: ["HELPDESK", "idn:saf-read-only-admin"] },
+    ]);
+  });
+
+  it("skips the capability patch when the identity already has it", async () => {
+    const { client, calls } = fakeTenant({
+      "POST /identities/v1/process": () => ({ id: "task-1" }),
+      'GET /accounts/v1?filters=sourceId eq "src-admins" and nativeIdentity eq "maya.chen42"':
+        () => [{ id: "acct-1", nativeIdentity: "maya.chen42", identityId: "ident-1" }],
+      'GET /accounts/v1?filters=identityId eq "ident-1" and sourceId eq "src-idn"': () => [
+        { id: "idn-1", disabled: false },
+      ],
+      "GET /identities/v1/ident-1": () => ({
+        id: "ident-1",
+        alias: "maya.chen42",
+        lifecycleState: { stateName: "active" },
+      }),
+      "GET /auth-users/v1/ident-1": () => ({
+        id: "ident-1",
+        capabilities: ["idn:saf-read-only-admin"],
+      }),
+    });
+    const result = await activateTestAccount(client, input);
+    assert.equal(result.done, true);
+    assert.equal(calls.some((call) => call.method === "PATCH"), false);
+  });
+
+  it("waits, without patching, while the auth-user does not exist yet", async () => {
+    const { client, calls } = fakeTenant({
+      "POST /identities/v1/process": () => ({ id: "task-1" }),
+      'GET /accounts/v1?filters=sourceId eq "src-admins" and nativeIdentity eq "maya.chen42"':
+        () => [{ id: "acct-1", nativeIdentity: "maya.chen42", identityId: "ident-1" }],
+      'GET /accounts/v1?filters=identityId eq "ident-1" and sourceId eq "src-idn"': () => [
+        { id: "idn-1", disabled: false },
+      ],
+      "GET /identities/v1/ident-1": () => ({
+        id: "ident-1",
+        alias: "maya.chen42",
+        lifecycleState: { stateName: "active" },
+      }),
+      "GET /auth-users/v1/ident-1": () => ({ __httpStatus: 404, message: "not found" }),
+    });
+    const result = await activateTestAccount(client, input);
+    assert.equal(result.done, false);
+    assert.equal(result.roleAssigned, false);
+    assert.equal(calls.some((call) => call.method === "PATCH"), false);
+    assert.match(result.detail, /capability/);
+  });
+
+  it("processes, activates, and enables the identity until the read-only access is granted", async () => {
     const { client, calls } = fakeTenant({
       'GET /accounts/v1?filters=sourceId eq "src-admins" and nativeIdentity eq "maya.chen42"':
         () => [{ id: "acct-1", nativeIdentity: "maya.chen42", identityId: "ident-1" }],
@@ -423,9 +498,8 @@ describe("read-only account activation", () => {
       }),
       "POST /identities/v1/ident-1/set-lifecycle-state": () => ({}),
       "POST /identities-accounts/v1/ident-1/enable": () => ({ id: "task-2" }),
-      "GET /identities/v1/ident-1/role-assignments": () => [
-        { id: "assign-1", role: { name: "ReadOnly-Admins" } },
-      ],
+      "GET /auth-users/v1/ident-1": () => ({ id: "ident-1", capabilities: [] }),
+      "PATCH /auth-users/v1/ident-1": () => ({}),
     });
     const result = await activateTestAccount(client, input);
     assert.equal(result.done, true);
@@ -451,9 +525,8 @@ describe("read-only account activation", () => {
         alias: "Maya Chen",
         lifecycleState: { stateName: "active" },
       }),
-      "GET /identities/v1/ident-1/role-assignments": () => [
-        { id: "assign-1", role: { name: "ReadOnly-Admins" } },
-      ],
+      "GET /auth-users/v1/ident-1": () => ({ id: "ident-1", capabilities: [] }),
+      "PATCH /auth-users/v1/ident-1": () => ({}),
       "POST /beta/identities/invite": () => ({ id: "invite-task" }),
     });
     const result = await activateTestAccount(client, {
@@ -480,9 +553,8 @@ describe("read-only account activation", () => {
         alias: "maya.chen",
         lifecycleState: { stateName: "active" },
       }),
-      "GET /identities/v1/ident-1/role-assignments": () => [
-        { id: "assign-1", role: { name: "ReadOnly-Admins" } },
-      ],
+      "GET /auth-users/v1/ident-1": () => ({ id: "ident-1", capabilities: [] }),
+      "PATCH /auth-users/v1/ident-1": () => ({}),
       "POST /beta/identities/invite": () => ({ id: "invite-task" }),
     });
     const result = await activateTestAccount(client, {
@@ -497,11 +569,6 @@ describe("read-only account activation", () => {
   });
 });
 
-const PASSWORD_KEY = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({
-  type: "spki",
-  format: "pem",
-}).toString();
-
 const READY_ACCOUNT = {
   'GET /accounts/v1?filters=sourceId eq "src-admins" and nativeIdentity eq "maya.chen42"': () => [
     { id: "acct-1", nativeIdentity: "maya.chen42", identityId: "ident-1" },
@@ -512,9 +579,7 @@ const READY_ACCOUNT = {
     alias: "Maya Chen",
     lifecycleState: { stateName: "active" },
   }),
-  "GET /identities/v1/ident-1/role-assignments": () => [
-    { id: "assign-1", role: { name: "ReadOnly-Admins" } },
-  ],
+  "GET /auth-users/v1/ident-1": () => ({ id: "ident-1", capabilities: ["idn:saf-read-only-admin"] }),
   "POST /beta/identities/invite": () => ({ id: "invite-task" }),
 };
 
@@ -578,26 +643,24 @@ describe("TestDriveUsers accounts", () => {
     assert.match(result.error ?? "", /cannot be granted from TestDriveUsers/);
   });
 
-  it("adds the TestDrive type rule beside an existing groups rule", async () => {
+  it("adds the TestDrive type rule beside an existing groups rule (role mode helper)", () => {
+    // Role mode is off by default (option B). This keeps the rollback helper covered.
     const groupsRule = {
       operation: "CONTAINS",
       key: { type: "ACCOUNT", property: "attribute.groups", sourceId: "src-admins" },
       stringValue: "ReadOnly-Admins",
     };
-    const { client, calls } = fakeTenant({
-      ...routes,
-      "GET /roles/v1/role-1": () => ({
+    const operations = rolePatch(
+      {
         id: "role-1",
         enabled: true,
         entitlements: [{ id: "ent-saf" }],
         membership: { type: "STANDARD", criteria: { operation: "OR", children: [groupsRule] } },
-      }),
-      "PATCH /roles/v1/role-1": () => ({ id: "role-1" }),
-    });
-    const result = await setupTenant(client);
-    assert.equal(result.ok, true);
-    const patch = calls.find((call) => call.method === "PATCH" && call.path === "/roles/v1/role-1");
-    assert.deepEqual(patch?.body, [
+      },
+      "ent-saf",
+      "src-td",
+    );
+    assert.deepEqual(operations, [
       {
         op: "replace",
         path: "/membership",
@@ -622,144 +685,29 @@ describe("IdentityNow password", () => {
     identityNowSourceId: "src-idn",
     attempt: 0,
     processed: false,
-    password: "TestDrive9!",
     sendInvite: true,
     inviteEmail: "maya.chen42@example.com",
   };
 
-  it("sets the password with the IdentityNow account id and a scoped token", async () => {
+  it("activates, grants access, and invites without touching any password endpoint", async () => {
     const { client, calls } = fakeTenant({
       ...READY_ACCOUNT,
       'GET /accounts/v1?filters=identityId eq "ident-1" and sourceId eq "src-idn"': () => [
         { id: "idn-1", nativeIdentity: "maya.chen42", disabled: false },
       ],
-      "POST /v2025/query-password-info": () => ({
-        identityId: "ident-1",
-        sourceId: "src-idn",
-        publicKeyId: "key-1",
-        publicKey: PASSWORD_KEY,
-        accounts: [{ accountId: "maya.chen42" }],
-      }),
-      "POST /v2025/set-password": () => ({}),
-    });
-    const result = await activateTestAccount(client, input);
-    assert.equal(result.passwordSet, true);
-    assert.equal(result.inviteSent, true);
-    const query = calls.find((call) => call.path === "/v2025/query-password-info");
-    assert.deepEqual(query?.body, { userName: "maya.chen42", sourceName: "IdentityNow" });
-    const setPassword = calls.find((call) => call.path === "/v2025/set-password");
-    const body = setPassword?.body as { accountId?: string; identityId?: string; publicKeyId?: string };
-    assert.equal(body.accountId, "maya.chen42");
-    assert.equal(body.identityId, "ident-1");
-    assert.equal(body.publicKeyId, "key-1");
-    const scoped = calls.find(
-      (call) => call.path === "/oauth/token" && decodeURIComponent(String(call.body)).includes("scope=sp:scopes:all"),
-    );
-    const shared = calls.find(
-      (call) => call.path === "/oauth/token" && !decodeURIComponent(String(call.body)).includes("scope="),
-    );
-    assert.match(decodeURIComponent(String(scoped?.body ?? "")), /client_id=client-id/);
-    assert.match(decodeURIComponent(String(shared?.body ?? "")), /client_id=client-id/);
-  });
-
-  it("still sends the invitation when set-password is forbidden", async () => {
-    const { client, calls } = fakeTenant({
-      ...READY_ACCOUNT,
-      'GET /accounts/v1?filters=identityId eq "ident-1" and sourceId eq "src-idn"': () => [
-        { id: "idn-1", nativeIdentity: "maya.chen42", disabled: false },
-      ],
-      "POST /v2025/query-password-info": () => ({
-        identityId: "ident-1",
-        sourceId: "src-idn",
-        publicKeyId: "key-1",
-        publicKey: PASSWORD_KEY,
-        accounts: [{ accountId: "maya.chen42" }],
-      }),
-      "POST /v2025/set-password": () => ({ __httpStatus: 403, message: "Forbidden" }),
-    });
-    const result = await activateTestAccount(client, input);
-    assert.equal(result.passwordSet, false);
-    assert.match(result.passwordError ?? "", /HTTP 403/);
-    assert.equal(result.inviteSent, true);
-    assert.equal(result.done, true);
-    assert.ok(calls.some((call) => call.path === "/beta/identities/invite"));
-  });
-
-  it("sets the password with the second client after the SAF client is refused", async () => {
-    let attempts = 0;
-    const { client, calls } = fakeTenant(
-      {
-        ...READY_ACCOUNT,
-        'GET /accounts/v1?filters=identityId eq "ident-1" and sourceId eq "src-idn"': () => [
-          { id: "idn-1", nativeIdentity: "maya.chen42", disabled: false },
-        ],
-        "POST /v2025/query-password-info": () => ({
-          identityId: "ident-1",
-          sourceId: "src-idn",
-          publicKeyId: "key-1",
-          publicKey: PASSWORD_KEY,
-          accounts: [{ accountId: "maya.chen42" }],
-        }),
-        "POST /v2025/set-password": () => {
-          attempts += 1;
-          return attempts === 1
-            ? { __httpStatus: 403, detailCode: "403 Forbidden", messages: [{ text: "refuses to authorize it" }] }
-            : {};
-        },
-      },
-      config({ passwordClientId: "password-client-id", passwordClientSecret: "password-client-secret" }),
-    );
-    const result = await activateTestAccount(client, input);
-    assert.equal(result.passwordSet, true);
-    assert.equal(attempts, 2);
-    const bodies = calls
-      .filter((call) => call.path === "/oauth/token")
-      .map((call) => decodeURIComponent(String(call.body)));
-    assert.ok(bodies.some((body) => body.includes("client_id=client-id") && body.includes("scope=sp:scopes:all")));
-    assert.ok(bodies.some((body) => body.includes("client_id=password-client-id") && body.includes("scope=sp:scopes:all")));
-  });
-
-  it("waits when IdentityNow does not recognize the password user yet", async () => {
-    const { client } = fakeTenant({
-      ...READY_ACCOUNT,
-      'GET /accounts/v1?filters=identityId eq "ident-1" and sourceId eq "src-idn"': () => [
-        { id: "idn-1", nativeIdentity: "evan.hayes@testmail.identitysoon.com", disabled: false },
-      ],
-      "POST /v2025/query-password-info": () => ({
-        __httpStatus: 400,
-        detailCode: "400.1.404 Referenced object not found",
-        messages: [
-          {
-            text: 'Referenced identity "evan.hayes@testmail.identitysoon.com" was not found.',
-          },
-        ],
-      }),
-    });
-    const result = await activateTestAccount(client, input);
-    assert.equal(result.done, false);
-    assert.equal(result.passwordSet, false);
-    assert.match(result.detail, /recognize evan.hayes@testmail.identitysoon.com/);
-  });
-
-  it("keeps the identity active when the password client has no user", async () => {
-    const { client, calls } = fakeTenant({
-      ...READY_ACCOUNT,
-      'GET /accounts/v1?filters=identityId eq "ident-1" and sourceId eq "src-idn"': () => [
-        { id: "idn-1", nativeIdentity: "maya.chen42", disabled: false },
-      ],
-      "POST /v2025/query-password-info": () => ({
-        __httpStatus: 500,
-        errorName: "IllegalStateException",
-        errorMessage: "there is no valid identityId in the current RequestContext",
-      }),
     });
     const result = await activateTestAccount(client, input);
     assert.equal(result.done, true);
-    assert.equal(result.passwordSet, false);
-    assert.match(result.passwordError ?? "", /SAF client token has no user/);
+    assert.equal(result.roleAssigned, true);
     assert.equal(result.inviteSent, true);
-    assert.equal(calls.some((call) => call.path === "/v2025/set-password"), false);
+    assert.equal(
+      calls.some((call) => /set-password|query-password-info/.test(call.path)),
+      false,
+    );
+    assert.equal(
+      calls.some((call) => call.path === "/oauth/token" && String(call.body).includes("scope=")),
+      false,
+    );
   });
-
 });
 

@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { generateKeyPairSync } from "node:crypto";
 import fs from "node:fs";
 import { describe, it } from "node:test";
 
@@ -92,7 +91,6 @@ function waitingJob(): AsanaAccountJob {
       givenName: "Luis",
       familyName: "Stone",
       email: "luis.stone@example.com",
-      password: "",
     },
     refs: {
       sourceId: "src-admins",
@@ -306,11 +304,6 @@ function asanaFetch(
   return fetchImpl;
 }
 
-const PASSWORD_KEY = generateKeyPairSync("rsa", { modulusLength: 2048 }).publicKey.export({
-  type: "spki",
-  format: "pem",
-}).toString();
-
 const READY_ROUTES = {
   'GET /sources/v1?filters=name eq "TestDriveUsers"': () => [
     { id: "src-td", name: "TestDriveUsers", owner: { id: "owner-1", name: "Admin", type: "IDENTITY" } },
@@ -335,6 +328,11 @@ const READY_ROUTES = {
   'GET /entitlements/v1?filters=name eq "SAF Admin"': () => [
     { id: "ent-saf", name: "SAF Admin", source: { id: "src-idn", name: "IdentityNow" } },
   ],
+  'GET /sources/v1?filters=name eq "IdentityNow"': () => [{ id: "src-idn", name: "IdentityNow" }],
+  // The identity's own accounts include its IdentityNow account, which gives the source id.
+  "GET /v3/accounts": () => [
+    { id: "idn-acct", sourceId: "src-idn", sourceName: "IdentityNow" },
+  ],
   "POST /v2025/generate-password-reset-token/digit": () => ({
     digitToken: "261856",
     requestId: "req-1",
@@ -350,18 +348,11 @@ const READY_ROUTES = {
   'GET /accounts/v1?filters=identityId eq "ident-1" and sourceId eq "src-idn"': () => [
     { id: "idn-1", disabled: false },
   ],
-  "GET /identities/v1/ident-1/role-assignments": () => [
-    { id: "assign-1", role: { name: "ReadOnly-Admins" } },
-  ],
-  "POST /beta/identities/invite": () => ({ id: "invite-task" }),
-  "POST /v2025/query-password-info": () => ({
-    identityId: "ident-1",
-    sourceId: "src-idn",
-    publicKeyId: "key-1",
-    publicKey: PASSWORD_KEY,
-    accounts: [{ accountId: "maya.chen" }],
+  "GET /auth-users/v1/ident-1": () => ({
+    id: "ident-1",
+    capabilities: ["idn:saf-read-only-admin"],
   }),
-  "POST /v2025/set-password": () => ({}),
+  "POST /beta/identities/invite": () => ({ id: "invite-task" }),
 };
 
 function rememberedAccounts() {
@@ -577,7 +568,8 @@ INITIAL_PASSWORD: 261856
     const { client } = fakeTenant({
       ...READY_ROUTES,
       ...WAITING_ACCOUNT,
-      "GET /identities/v1/ident-1/role-assignments": () => [],
+      "GET /auth-users/v1/ident-1": () => ({ id: "ident-1", capabilities: [] }),
+      "PATCH /auth-users/v1/ident-1": () => ({}),
       'GET /accounts/v1?filters=identityId eq "ident-1" and sourceId eq "src-idn"': () => [],
     });
     const [status] = await tickAsanaAccounts({
@@ -676,9 +668,10 @@ INITIAL_PASSWORD: 261856
       'GET /accounts/v1?filters=identityId eq "ident-rosa" and sourceId eq "src-idn"': () => [
         { id: "idn-rosa", disabled: false },
       ],
-      "GET /identities/v1/ident-rosa/role-assignments": () => [
-        { id: "assign-rosa", role: { name: "ReadOnly-Admins" } },
-      ],
+      "GET /auth-users/v1/ident-rosa": () => ({
+        id: "ident-rosa",
+        capabilities: ["idn:saf-read-only-admin"],
+      }),
     });
     const statuses = await finishPendingAsanaAccounts({
       token: "asana-token",
@@ -725,15 +718,13 @@ INITIAL_PASSWORD: 261856
     assert.ok(calls.some((call) => call.path === "/beta/identities/invite"));
   });
 
-  it("writes the reset code when set-password is forbidden and still invites", async () => {
+  it("writes the reset code, invites, and never sets a password", async () => {
     const updates: unknown[] = [];
     const { client, calls } = fakeTenant({
       ...READY_ROUTES,
       ...WAITING_ACCOUNT,
-      "POST /v2025/set-password": () => ({ __httpStatus: 403, message: "Forbidden" }),
     });
     const job = waitingJob();
-    job.user.password = "TestDrive9!";
     const [status] = await tickAsanaAccounts({
       token: "asana-token",
       client,
@@ -743,7 +734,11 @@ INITIAL_PASSWORD: 261856
       fetchImpl: asanaFetch([], { updates }) as typeof fetch,
     });
     assert.equal(status?.done, true);
-    assert.match(status?.detail ?? "", /HTTP 403/);
+    assert.equal(
+      calls.some((call) => /set-password|query-password-info/.test(call.path)),
+      false,
+    );
+    assert.ok(calls.some((call) => call.path === "/auth-users/v1/ident-1"));
     const fields = (updates[0] as { data: { custom_fields: Record<string, string> } }).data.custom_fields;
     assert.equal(fields["field-code"], "261856");
     assert.equal(fields["field-account"], "luis.stone@example.com");
@@ -759,14 +754,12 @@ INITIAL_PASSWORD: 261856
     const { client, calls } = fakeTenant({
       ...READY_ROUTES,
       ...WAITING_ACCOUNT,
-      "POST /v2025/set-password": () => ({ __httpStatus: 403, message: "Forbidden" }),
       "POST /v2025/generate-password-reset-token/digit": () => ({
         __httpStatus: 403,
         message: "Digit token password reset is disabled.",
       }),
     });
     const job = waitingJob();
-    job.user.password = "TestDrive9!";
     const existing = `Slack User ID: U0AUACHKTDF
 --- FULFILLMENT DETAILS ---
 TENANT_LINK: https://beta-25503.identitynow-demo.com
@@ -1131,10 +1124,8 @@ INITIAL_PASSWORD: 261856
     const { client } = fakeTenant({
       ...READY_ROUTES,
       ...WAITING_ACCOUNT,
-      "POST /v2025/set-password": () => ({ __httpStatus: 403, message: "Forbidden" }),
     });
     const job = waitingJob();
-    job.user.password = "TestDrive9!";
     const existing = `Slack User ID: U0AUACHKTDF
 --- FULFILLMENT DETAILS ---
 TENANT_LINK: https://old.example
@@ -1225,7 +1216,6 @@ INITIAL_PASSWORD: 261856
     const stories: unknown[] = [];
     const { client, calls } = fakeTenant({ ...READY_ROUTES, ...WAITING_ACCOUNT });
     const job = waitingJob();
-    job.user.password = "TestDrive9!";
     const store = memoryStore([job]);
     const options = {
       token: "asana-token",
@@ -1254,7 +1244,6 @@ INITIAL_PASSWORD: 261856
     const { client } = fakeTenant({
       ...READY_ROUTES,
       ...WAITING_ACCOUNT,
-      "POST /v2025/set-password": () => ({ __httpStatus: 403, message: "Forbidden" }),
       "POST /v2025/generate-password-reset-token/digit": () => {
         codes += 1;
         return codes === 1
@@ -1263,7 +1252,6 @@ INITIAL_PASSWORD: 261856
       },
     });
     const job = waitingJob();
-    job.user.password = "TestDrive9!";
     const store = memoryStore([job]);
     const options = {
       token: "asana-token",
@@ -1292,14 +1280,12 @@ INITIAL_PASSWORD: 261856
     const { client } = fakeTenant({
       ...READY_ROUTES,
       ...WAITING_ACCOUNT,
-      "POST /v2025/set-password": () => ({ __httpStatus: 403, message: "Forbidden" }),
       "POST /v2025/generate-password-reset-token/digit": () => ({
         __httpStatus: 409,
         message: "A reset code already exists.",
       }),
     });
     const job = waitingJob();
-    job.user.password = "TestDrive9!";
     const [status] = await tickAsanaAccounts({
       token: "asana-token",
       client,

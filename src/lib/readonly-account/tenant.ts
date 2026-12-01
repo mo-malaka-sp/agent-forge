@@ -1,5 +1,3 @@
-import { constants, publicEncrypt } from "node:crypto";
-
 import { loadSafPocConfig } from "@/lib/saf-poc/config";
 import {
   createSailPointClient,
@@ -12,7 +10,11 @@ export const TESTDRIVE_TYPE = "TestDrive";
 export const TESTDRIVE_STATUS = "active";
 export const IDENTITYNOW_SOURCE_NAME = "IdentityNow";
 export const ROLE_NAME = "ReadOnly-Admins";
-export const PASSWORD_SCOPE = "sp:scopes:all";
+// How read-only access is granted. "capability" patches the identity's auth-user
+// capabilities during activation (option B). "role" uses the ReadOnly-Admins role
+// and the SAF Admin entitlement. Flip back to "role" to roll back.
+export const ACCESS_GRANT_MODE: "role" | "capability" = "capability";
+export const SAF_READONLY_CAPABILITY = "idn:saf-read-only-admin";
 export const SAF_ADMIN_ENTITLEMENT = "SAF Admin";
 export const TEST_EMAIL_DOMAIN = "testmail.identitysoon.com";
 export const CAMPAIGN_LOCATION = "SAF Test Drive";
@@ -51,7 +53,6 @@ export type TestUser = {
   givenName: string;
   familyName: string;
   email: string;
-  password: string;
 };
 
 export type AccountSchema = {
@@ -78,13 +79,11 @@ export type CreateResult = {
   emailRedirect: string | null;
 };
 
-export type ActivationInput = TenantRefs & {
+export type ActivationInput = Omit<TenantRefs, "identityNowSourceId"> & {
+  identityNowSourceId?: string;
   userId: string;
   taskId?: string | null;
   accountName?: string;
-  password?: string;
-  passwordSet?: boolean;
-  passwordError?: string | null;
   redirectEmail?: string;
   sendInvite?: boolean;
   inviteEmail?: string;
@@ -104,8 +103,6 @@ export type ActivationResult = {
   lifecycleState: string | null;
   accountEnabled: boolean | null;
   roleAssigned: boolean;
-  passwordSet: boolean;
-  passwordError: string | null;
   inviteSent: boolean;
   inviteError: string | null;
 };
@@ -243,6 +240,19 @@ async function findActiveState(client: Client, profileId: string): Promise<JsonR
   return states.find((state) => text(state.technicalName) === ACTIVE_STATE) ?? null;
 }
 
+// Reads the identity's IdentityNow account and returns that account's source id.
+async function findIdentityNowSourceId(client: Client, identityId: string): Promise<string> {
+  const accounts = await list(
+    client,
+    filtered("/v3/accounts", `identityId eq ${quoted(identityId)}`),
+  );
+  const identityNow = accounts.find(
+    (account) =>
+      (text(account.sourceName) || text(record(account.source).name)) === IDENTITYNOW_SOURCE_NAME,
+  );
+  return identityNow ? text(identityNow.sourceId) || text(record(identityNow.source).id) : "";
+}
+
 async function findSafAdminEntitlement(client: Client): Promise<JsonRecord> {
   const entitlements = await list(
     client,
@@ -263,7 +273,12 @@ async function findSafAdminEntitlement(client: Client): Promise<JsonRecord> {
   return entitlement;
 }
 
+// IdentityNow is a built-in SailPoint source and does not appear in the sources list.
+// In capability mode the id is read from the identity's own accounts during activation.
 async function identityNowSourceId(client: Client): Promise<string> {
+  if (ACCESS_GRANT_MODE === "capability") {
+    return "";
+  }
   const entitlement = await findSafAdminEntitlement(client);
   const fromList = text(record(entitlement.source).id);
   if (fromList) {
@@ -430,6 +445,15 @@ export async function setupTenant(client: Client): Promise<SetupResult> {
       steps.push({ label: "Active lifecycle state", status: "ok", detail: text(active.id) });
     }
 
+    if (ACCESS_GRANT_MODE === "capability") {
+      steps.push({
+        label: "Access grant",
+        status: "ok",
+        detail: `${SAF_READONLY_CAPABILITY} is set on each identity at activation`,
+      });
+      return { ok: true, steps };
+    }
+
     const entitlement = await findSafAdminEntitlement(client);
     const entitlementId = text(entitlement.id);
     steps.push({
@@ -491,10 +515,6 @@ function capitalize(value: string): string {
   return value.charAt(0).toUpperCase() + value.slice(1);
 }
 
-export function accountPassword(suffix = ""): string {
-  return `TestDrive${suffix || "9"}!`;
-}
-
 export function generateTestUser(digits: number, random: () => number = Math.random): TestUser {
   const first = pick(FIRST_NAMES, random);
   const last = pick(LAST_NAMES, random);
@@ -509,89 +529,7 @@ export function generateTestUser(digits: number, random: () => number = Math.ran
     givenName: capitalize(first),
     familyName: capitalize(last),
     email: `${id}@${TEST_EMAIL_DOMAIN}`,
-    password: accountPassword(suffix),
   };
-}
-
-export function encryptPassword(publicKey: string, password: string): string {
-  const key = publicKey.includes("BEGIN PUBLIC KEY")
-    ? publicKey
-    : `-----BEGIN PUBLIC KEY-----\n${publicKey}\n-----END PUBLIC KEY-----`;
-  return publicEncrypt(
-    { key, padding: constants.RSA_PKCS1_PADDING },
-    Buffer.from(password, "utf8"),
-  ).toString("base64");
-}
-
-async function postIdentityPassword(
-  client: Client,
-  userName: string,
-  password: string,
-  credentials?: { clientId: string; clientSecret: string },
-) {
-  const info = record(
-    await client.requestWithScope(
-      PASSWORD_SCOPE,
-      "POST",
-      "/v2025/query-password-info",
-      {
-        userName,
-        sourceName: IDENTITYNOW_SOURCE_NAME,
-      },
-      undefined,
-      undefined,
-      credentials,
-    ),
-  );
-  const publicKey = text(info.publicKey);
-  const publicKeyId = text(info.publicKeyId);
-  const identityId = text(info.identityId);
-  const accounts = Array.isArray(info.accounts) ? info.accounts : [];
-  const accountId = text(record(accounts[0]).accountId) || userName;
-  if (!publicKey || !publicKeyId || !identityId) {
-    throw new Error("SailPoint did not return the password encryption key.");
-  }
-  await client.requestWithScope(
-    PASSWORD_SCOPE,
-    "POST",
-    "/v2025/set-password",
-    {
-      identityId,
-      publicKeyId,
-      accountId,
-      sourceId: text(info.sourceId) || undefined,
-      encryptedPassword: encryptPassword(publicKey, password),
-    },
-    undefined,
-    undefined,
-    credentials,
-  );
-}
-
-async function setIdentityPassword(client: Client, userName: string, password: string) {
-  try {
-    await postIdentityPassword(client, userName, password);
-  } catch (error) {
-    const alternate = client.passwordCredentials();
-    const canRetry =
-      alternate &&
-      error instanceof SailPointApiError &&
-      (error.status === 403 || error.message.includes("no valid identityId"));
-    if (!canRetry) {
-      throw error;
-    }
-    try {
-      await postIdentityPassword(client, userName, password, alternate);
-    } catch (second) {
-      if (second instanceof SailPointApiError && second.status === 403) {
-        throw new SailPointApiError(
-          403,
-          `SAF_CLIENT_ID was refused, then SAF_PASSWORD_CLIENT_ID was refused. ${second.message}`,
-        );
-      }
-      throw second;
-    }
-  }
 }
 
 export const NAME_LISTS = { first: FIRST_NAMES, last: LAST_NAMES, digits: DIGITS };
@@ -665,7 +603,6 @@ export async function findTestAccountByEmail(client: Client, email: string): Pro
       givenName,
       familyName,
       email: text(attributes["e-mail"]) || email,
-      password: "",
     },
     attempts: 0,
     taskId: null,
@@ -682,9 +619,11 @@ async function resolveRefs(client: Client): Promise<TenantRefs> {
   if (!active || active.enabled !== true) {
     throw new Error("The active lifecycle state is not ready. Run Set up tenant first.");
   }
-  const roles = await list(client, filtered("/roles/v1", `name eq ${quoted(ROLE_NAME)}`));
-  if (!roles.some((role) => text(role.name) === ROLE_NAME && role.enabled === true)) {
-    throw new Error(`The ${ROLE_NAME} role is not ready. Run Set up tenant first.`);
+  if (ACCESS_GRANT_MODE === "role") {
+    const roles = await list(client, filtered("/roles/v1", `name eq ${quoted(ROLE_NAME)}`));
+    if (!roles.some((role) => text(role.name) === ROLE_NAME && role.enabled === true)) {
+      throw new Error(`The ${ROLE_NAME} role is not ready. Run Set up tenant first.`);
+    }
   }
   return {
     sourceId,
@@ -772,7 +711,6 @@ export function requestedUser(
     givenName: capitalize(first),
     familyName: capitalize(last),
     email: email.trim(),
-    password: "",
   };
 }
 
@@ -905,7 +843,6 @@ export async function findAsanaDriveAccounts(client: Client): Promise<
         givenName: text(attributes.givenName),
         familyName: text(attributes.familyName),
         email: text(attributes["e-mail"]),
-        password: "",
       },
     });
   }
@@ -947,7 +884,6 @@ export async function openLeadSeAccount(
           givenName,
           familyName,
           email: text(attributes["e-mail"]) || leadSePlusAddress(input.leadEmail, id),
-          password: "",
         },
         attempts: 0,
         taskId: null,
@@ -985,7 +921,6 @@ export async function openRequestedAccount(
           givenName: text(attributes.givenName) || capitalize(input.givenName),
           familyName: text(attributes.familyName) || capitalize(input.familyName),
           email: text(attributes["e-mail"]) || input.email,
-          password: "",
         },
         attempts: 0,
         taskId: null,
@@ -1026,6 +961,34 @@ export async function createTestAccount(
 
 const PROFILE_PROCESS_ATTEMPT = 5;
 
+// Option B: make sure the identity's auth-user has the read-only capability.
+// Returns false while the auth-user does not exist yet, so activation waits.
+async function ensureReadonlyCapability(client: Client, identityId: string): Promise<boolean> {
+  const path = `/auth-users/v1/${encodeURIComponent(identityId)}`;
+  const authUser = await client.request("GET", path).then(
+    (value) => record(value),
+    (error: unknown) => {
+      if (error instanceof SailPointApiError && error.status === 404) {
+        return null;
+      }
+      throw error;
+    },
+  );
+  if (!authUser) {
+    return false;
+  }
+  const current = Array.isArray(authUser.capabilities)
+    ? authUser.capabilities.map((value) => text(value)).filter(Boolean)
+    : [];
+  if (current.includes(SAF_READONLY_CAPABILITY)) {
+    return true;
+  }
+  await patch(client, path, [
+    { op: "replace", path: "/capabilities", value: [...current, SAF_READONLY_CAPABILITY] },
+  ]);
+  return true;
+}
+
 export async function activateTestAccount(
   client: Client,
   input: ActivationInput,
@@ -1033,7 +996,9 @@ export async function activateTestAccount(
   const sourceId = requireSafeId("Source id", input.sourceId);
   const profileId = requireSafeId("Identity profile id", input.profileId);
   const activeStateId = requireSafeId("Lifecycle state id", input.activeStateId);
-  const identityNowSourceId = requireSafeId("IdentityNow source id", input.identityNowSourceId);
+  const suppliedIdentityNowSourceId = input.identityNowSourceId?.trim()
+    ? requireSafeId("IdentityNow source id", input.identityNowSourceId.trim())
+    : "";
   const pending = (
     phase: ActivationResult["phase"],
     detail: string,
@@ -1048,8 +1013,6 @@ export async function activateTestAccount(
     lifecycleState: null,
     accountEnabled: null,
     roleAssigned: false,
-    passwordSet: input.passwordSet === true,
-    passwordError: input.passwordError ?? null,
     inviteSent: input.inviteSent === true,
     inviteError: input.inviteError ?? null,
   });
@@ -1098,8 +1061,6 @@ export async function activateTestAccount(
     await client.request("GET", `/identities/v1/${encodeURIComponent(identityId)}`),
   );
   const alias = text(identity.alias) || text(identity.name) || null;
-  let passwordSet = input.passwordSet === true;
-  let passwordError = input.passwordError ?? null;
   let lifecycleState = text(record(identity.lifecycleState).stateName) || null;
   if (lifecycleState !== ACTIVE_STATE) {
     await client.request(
@@ -1110,13 +1071,17 @@ export async function activateTestAccount(
     lifecycleState = ACTIVE_STATE;
   }
 
-  const identityNowAccounts = await list(
-    client,
-    filtered(
-      "/accounts/v1",
-      `identityId eq ${quoted(identityId)} and sourceId eq ${quoted(identityNowSourceId)}`,
-    ),
-  );
+  const identityNowSourceId =
+    suppliedIdentityNowSourceId || (await findIdentityNowSourceId(client, identityId));
+  const identityNowAccounts = identityNowSourceId
+    ? await list(
+        client,
+        filtered(
+          "/accounts/v1",
+          `identityId eq ${quoted(identityId)} and sourceId eq ${quoted(identityNowSourceId)}`,
+        ),
+      )
+    : [];
   let accountEnabled: boolean | null = identityNowAccounts.length
     ? identityNowAccounts[0].disabled !== true
     : null;
@@ -1134,52 +1099,21 @@ export async function activateTestAccount(
     }
   }
 
-  const identityNowAccount = record(identityNowAccounts[0]);
-  const identityNowName =
-    text(identityNowAccount.nativeIdentity) ||
-    text(record(identityNowAccount.attributes).id) ||
-    text(record(identityNowAccount.attributes).name) ||
-    alias ||
-    "";
-  if (input.password && identityNowAccounts.length > 0 && identityNowName && !passwordSet && !passwordError) {
-    try {
-      await setIdentityPassword(client, identityNowName, input.password);
-      passwordSet = true;
-    } catch (error) {
-      if (
-        error instanceof SailPointApiError &&
-        error.status === 400 &&
-        error.message.includes("was not found")
-      ) {
-        return pending(
-          "activating",
-          `Waiting for IdentityNow to recognize ${identityNowName} before setting the password.`,
-          processed,
-        );
-      }
-      if (error instanceof SailPointApiError && error.status === 403) {
-        passwordError = `SailPoint refused to set the password. ${error.message}`;
-      } else if (
-        error instanceof SailPointApiError &&
-        error.message.includes("no valid identityId")
-      ) {
-        passwordError =
-          "SailPoint refused to set the password because the SAF client token has no user.";
-      } else {
-        throw error;
-      }
-    }
+  // Passwords are never set here. The back desk issues a one-time reset code instead.
+  let accessGranted: boolean;
+  if (ACCESS_GRANT_MODE === "role") {
+    const assignments = await client
+      .request("GET", `/identities/v1/${encodeURIComponent(identityId)}/role-assignments`)
+      .catch(() => []);
+    accessGranted = (Array.isArray(assignments) ? assignments : []).some(
+      (assignment) => text(record(record(assignment).role).name) === ROLE_NAME,
+    );
+  } else {
+    accessGranted = await ensureReadonlyCapability(client, identityId);
   }
 
-  const assignments = await client
-    .request("GET", `/identities/v1/${encodeURIComponent(identityId)}/role-assignments`)
-    .catch(() => []);
-  const roleAssigned = (Array.isArray(assignments) ? assignments : []).some(
-    (assignment) => text(record(record(assignment).role).name) === ROLE_NAME,
-  );
-
   const ready =
-    roleAssigned && accountEnabled === true && lifecycleState === ACTIVE_STATE;
+    accessGranted && accountEnabled === true && lifecycleState === ACTIVE_STATE;
   let inviteSent = input.inviteSent === true;
   let inviteError = input.inviteError ?? null;
   const redirectEmail = input.redirectEmail?.trim() ?? "";
@@ -1199,25 +1133,22 @@ export async function activateTestAccount(
     }
   }
 
+  const accessLabel = ACCESS_GRANT_MODE === "role" ? `the ${ROLE_NAME} role` : "read-only access";
   const done =
-    ready &&
-    (!input.password || passwordSet || Boolean(passwordError)) &&
-    (!wantsInvite || inviteSent || Boolean(inviteError));
+    ready && (!wantsInvite || inviteSent || Boolean(inviteError));
   const invitationInbox = redirectEmail || input.inviteEmail?.trim() || "the requester";
   const invitation = `Invitation sent to ${invitationInbox}. The link expires in 7 days.`;
   const detail = done
     ? inviteSent
-      ? passwordError
-        ? `${invitation} ${passwordError}`
-        : invitation
+      ? invitation
       : inviteError
-        ? `The identity is active and has the role. ${inviteError}`
-        : passwordError
-          ? `The identity is active and has the role. ${passwordError}`
-          : `The identity is active and has the role. Sign in as ${alias ?? input.userId}.`
-    : roleAssigned
-      ? "Role assigned. Waiting for the IdentityNow account."
-      : `Waiting for the ${ROLE_NAME} role to assign.`;
+        ? `The identity is active and has ${accessLabel}. ${inviteError}`
+        : `The identity is active and has ${accessLabel}. Sign in as ${alias ?? input.userId}.`
+    : accessGranted
+      ? "Access granted. Waiting for the IdentityNow account."
+      : ACCESS_GRANT_MODE === "role"
+        ? `Waiting for the ${ROLE_NAME} role to assign.`
+        : "Waiting for the identity's read-only capability to appear.";
   return {
     done,
     phase: done ? "complete" : "activating",
@@ -1227,9 +1158,8 @@ export async function activateTestAccount(
     processed,
     lifecycleState,
     accountEnabled,
-    roleAssigned,
-    passwordSet,
-    passwordError,
+    // Field name kept for the activation panel; it now reports the access grant in either mode.
+    roleAssigned: accessGranted,
     inviteSent,
     inviteError,
   };

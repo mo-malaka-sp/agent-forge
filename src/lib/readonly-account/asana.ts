@@ -17,7 +17,6 @@ import {
   findSectionGid,
 } from "@/lib/readonly-account/asana-webhook";
 import {
-  accountPassword,
   activateTestAccount,
   createTestAccount,
   findAsanaDriveAccounts,
@@ -420,10 +419,6 @@ async function advanceJob(
   if (job.commented) {
     return job;
   }
-  if (!job.user.password) {
-    job.user.password = accountPassword();
-    persistJob(store, job);
-  }
   const result = await activateTestAccount(options.client, {
     ...job.refs,
     userId: job.user.id,
@@ -431,7 +426,6 @@ async function advanceJob(
     taskId: job.sailPointTaskId,
     attempt: job.attempt,
     processed: job.processed,
-    password: job.user.password,
     sendInvite: true,
     inviteEmail: job.user.email,
     inviteSent: job.inviteSent,
@@ -496,7 +490,6 @@ async function failTask(
   job.failed = true;
   job.commented = true;
   job.detail = message;
-  job.user = { ...job.user, password: "" };
   persistJob(store, job);
   const token = asanaAccessToken(options.token, options.desk);
   try {
@@ -531,7 +524,6 @@ function signInName(job: AsanaAccountJob): string {
 
 function clearPassword(job: AsanaAccountJob) {
   job.commented = true;
-  job.user = { ...job.user, password: "" };
   job.resetCode = "";
 }
 
