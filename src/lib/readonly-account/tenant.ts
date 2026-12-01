@@ -407,6 +407,26 @@ async function chooseAccountSource(client: Client): Promise<{
   };
 }
 
+// Helpdesk digit-token reset is tenant-wide. The back desk needs it to issue reset codes.
+// Turns it on only when it is off, then reads it back to confirm.
+async function ensureDigitTokenEnabled(client: Client): Promise<SetupStep> {
+  const label = "Digit-token reset";
+  const current = record(await client.request("GET", "/password-org-config/v1"));
+  if (current.digitTokenEnabled === true) {
+    return {
+      label,
+      status: "ok",
+      detail: `${String(current.digitTokenLength ?? "")}-digit codes, valid ${String(current.digitTokenDurationMinutes ?? "")} min`,
+    };
+  }
+  await client.request("PUT", "/password-org-config/v1", { digitTokenEnabled: true });
+  const confirmed = record(await client.request("GET", "/password-org-config/v1"));
+  if (confirmed.digitTokenEnabled !== true) {
+    throw new Error("SailPoint did not keep digit-token reset on after the update.");
+  }
+  return { label, status: "updated", detail: "Enabled" };
+}
+
 export async function setupTenant(client: Client): Promise<SetupResult> {
   const steps: SetupStep[] = [];
   try {
@@ -444,6 +464,8 @@ export async function setupTenant(client: Client): Promise<SetupResult> {
     } else {
       steps.push({ label: "Active lifecycle state", status: "ok", detail: text(active.id) });
     }
+
+    steps.push(await ensureDigitTokenEnabled(client));
 
     if (ACCESS_GRANT_MODE === "capability") {
       steps.push({
