@@ -408,20 +408,29 @@ async function chooseAccountSource(client: Client): Promise<{
 }
 
 // Helpdesk reset codes (digit tokens) are off by default and can only be enabled through the API.
-// Path and values follow the Test Drive onboarding runbook (Step 1). Turns it on only when it is
-// off, then reads it back to confirm.
+// Path and values follow the Test Drive onboarding runbook (Step 1). The tenant must match all
+// three values, so a tenant left at SailPoint's 5-minute default is updated, not reported as ok.
+// SailPoint allows a duration up to 4320 minutes.
 export const PASSWORD_ORG_CONFIG_PATH = "/v2025/password-org-config";
 export const DIGIT_TOKEN_DURATION_MINUTES = 60;
 export const DIGIT_TOKEN_LENGTH = 6;
 
+function digitTokenSummary(length: unknown, minutes: unknown): string {
+  return `${String(length ?? "")}-digit codes, valid ${String(minutes ?? "")} min`;
+}
+
 async function ensureDigitTokenEnabled(client: Client): Promise<SetupStep> {
   const label = "Digit-token reset";
   const current = record(await client.request("GET", PASSWORD_ORG_CONFIG_PATH));
-  if (current.digitTokenEnabled === true) {
+  const matches =
+    current.digitTokenEnabled === true &&
+    current.digitTokenLength === DIGIT_TOKEN_LENGTH &&
+    current.digitTokenDurationMinutes === DIGIT_TOKEN_DURATION_MINUTES;
+  if (matches) {
     return {
       label,
       status: "ok",
-      detail: `${String(current.digitTokenLength ?? "")}-digit codes, valid ${String(current.digitTokenDurationMinutes ?? "")} min`,
+      detail: digitTokenSummary(current.digitTokenLength, current.digitTokenDurationMinutes),
     };
   }
   await client.request("PUT", PASSWORD_ORG_CONFIG_PATH, {
@@ -436,7 +445,7 @@ async function ensureDigitTokenEnabled(client: Client): Promise<SetupStep> {
   return {
     label,
     status: "updated",
-    detail: `Enabled: ${DIGIT_TOKEN_LENGTH}-digit codes, valid ${DIGIT_TOKEN_DURATION_MINUTES} min`,
+    detail: `Was ${digitTokenSummary(current.digitTokenLength, current.digitTokenDurationMinutes)}. Now ${digitTokenSummary(DIGIT_TOKEN_LENGTH, DIGIT_TOKEN_DURATION_MINUTES)}.`,
   };
 }
 

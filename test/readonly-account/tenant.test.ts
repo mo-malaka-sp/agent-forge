@@ -254,6 +254,27 @@ describe("read-only tenant setup", () => {
     assert.deepEqual(put?.body, { digitTokenEnabled: true, digitTokenDurationMinutes: 60, digitTokenLength: 6 });
   });
 
+  it("updates a tenant that is on but still at the 5-minute default", async () => {
+    let minutes = 5;
+    const { client, calls } = fakeTenant({
+      ...BASE_ROUTES,
+      "GET /identity-profiles/v1/profile-1/lifecycle-states": () => [
+        { id: "state-active", technicalName: "active", enabled: true },
+      ],
+      "GET /v2025/password-org-config": () => ({ digitTokenEnabled: true, digitTokenLength: 6, digitTokenDurationMinutes: minutes }),
+      "PUT /v2025/password-org-config": () => {
+        minutes = 60;
+        return { digitTokenEnabled: true };
+      },
+    });
+    const result = await setupTenant(client);
+    assert.equal(result.ok, true);
+    const step = result.steps.find((item) => item.label === "Digit-token reset");
+    assert.equal(step?.status, "updated");
+    assert.match(step?.detail ?? "", /Was 6-digit codes, valid 5 min\. Now 6-digit codes, valid 60 min\./);
+    assert.ok(calls.some((call) => call.method === "PUT" && call.path === "/v2025/password-org-config"));
+  });
+
   it("does not write the digit-token setting when it is already on", async () => {
     const { client, calls } = fakeTenant({
       ...BASE_ROUTES,
