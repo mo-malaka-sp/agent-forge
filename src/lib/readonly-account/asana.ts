@@ -16,6 +16,7 @@ import {
   findProjectGid,
   findSectionGid,
 } from "@/lib/readonly-account/asana-webhook";
+import { type DmResult, type SlackDmOptions, sendTestDriveDm, slackUserIdFromNotes } from "@/lib/readonly-account/slack-dm";
 import {
   activateTestAccount,
   createTestAccount,
@@ -57,6 +58,9 @@ export type AsanaAccountJob = {
   resetCode?: string;
   resetCodeError?: string;
   failed?: boolean;
+  // Set once Slack accepts the DM. A saved job with this value is never sent again.
+  dmSentAt?: string;
+  dmError?: string;
 };
 
 export type AsanaAccountStatus = {
@@ -67,6 +71,9 @@ export type AsanaAccountStatus = {
   done: boolean;
   failed?: boolean;
   detail: string;
+  // Present only when this call tried to send the DM.
+  dmSent?: boolean;
+  dmDetail?: string;
 };
 
 type AsanaPerson = {
@@ -107,6 +114,7 @@ type AsanaCallOptions = {
   projectGid?: string;
   desk?: AsanaDeskConfig;
   discoveryIntervalMs?: number;
+  slack?: SlackDmOptions;
 };
 
 export type LeadSe = {
@@ -452,16 +460,105 @@ async function advanceJob(
       return job;
     }
   }
+  let notes: string;
   try {
-    await writeTaskResult(job, options);
-    clearPassword(job);
+    notes = await writeTaskResult(job, options);
   } catch (error) {
     const message = error instanceof Error ? error.message : "Asana did not save the account.";
     await failTask(job, store, message, options);
     return job;
   }
+  // The DM carries the code, so it goes out before the code is cleared. A failed DM
+  // leaves the task Implemented, with a comment and a Resend action, and never Declined.
+  await deliverDm(job, notes, { ...options, store });
+  clearPassword(job);
   persistJob(store, job);
   return job;
+}
+
+// The DM outcome for a call, kept out of the saved job. Each call reads only its own result.
+const lastDelivery = new WeakMap<AsanaAccountJob, DmResult>();
+
+async function deliverDm(
+  job: AsanaAccountJob,
+  notes: string,
+  options: AsanaCallOptions & { desk: AsanaDeskConfig; store: JobStore },
+) {
+  if (job.dmSentAt) {
+    return;
+  }
+  const result = await sendTestDriveDm(
+    {
+      slackUserId: slackUserIdFromNotes(notes),
+      account: job.user.email,
+      code: job.resetCode ?? "",
+      tenantLink: tenantLink(options.desk),
+    },
+    options.slack,
+  );
+  lastDelivery.set(job, result);
+  if (result.status === "sent") {
+    job.dmSentAt = result.sentAt;
+    job.dmError = "";
+  } else {
+    job.dmError = result.detail;
+  }
+  persistJob(options.store, job);
+  console.log(
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      taskGid: job.asanaTaskGid,
+      deliveryStatus: result.status,
+    }),
+  );
+  const token = asanaAccessToken(options.token, options.desk);
+  // The time makes each attempt a distinct comment, so a resend is not skipped as a duplicate.
+  const at = new Date().toISOString();
+  const text =
+    result.status === "sent"
+      ? `SAF Test Drive\nAccess details were sent to the requester by Slack DM at ${at}.`
+      : `SAF Test Drive\nThe Slack DM was not delivered at ${at}. ${result.detail} Use Resend DM in the back desk after fixing the cause.`;
+  try {
+    await commentAsanaOnce(job.asanaTaskGid, text, token, options.fetchImpl);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "Asana did not save the DM comment.";
+    job.dmError = `${job.dmError ?? ""} ${reason}`.trim();
+    persistJob(options.store, job);
+  }
+}
+
+// Sends the code again for a task that is already Implemented. Use it only when the
+// first DM did not arrive. Each send issues a new 60-minute code.
+export async function resendAsanaDm(taskGid: string, options: AsanaCallOptions = {}): Promise<AsanaAccountStatus> {
+  const gid = asanaTaskGid(taskGid);
+  return withTaskLock(gid, async () => {
+    const store = options.store ?? fileJobStore();
+    const desk = options.desk ?? await loadAsanaDesk();
+    const gap = deskGap(desk);
+    if (gap) {
+      return notReady(gid, gap);
+    }
+    const client = options.client ?? sailPointClientForDesk();
+    const saved = store.load().find((item) => item.asanaTaskGid === gid);
+    const job = saved ?? (await recoverJob(gid, { ...options, client, desk }));
+    if (!job) {
+      throw new Error("No account was found for this task. Retry the request instead.");
+    }
+    if (job.failed) {
+      throw new Error("This task was declined. Retry the request instead of resending the DM.");
+    }
+    if (!job.commented) {
+      throw new Error("The account is still being set up. Resend the DM after the task is Implemented.");
+    }
+    job.resetCode = await passwordResetCode(client, signInName(job));
+    job.resetCodeError = "";
+    job.dmSentAt = undefined;
+    const notes = await writeTaskResult(job, { ...options, client, desk });
+    await deliverDm(job, notes, { ...options, store, desk });
+    clearPassword(job);
+    persistJob(store, job);
+    return statusOf(job);
+  });
 }
 
 async function failTask(
@@ -775,10 +872,11 @@ async function recoverJob(
   };
 }
 
+// Returns the task description as it was before the write, which holds the requester's Slack User ID.
 async function writeTaskResult(
   job: AsanaAccountJob,
   options: AsanaCallOptions & { desk: AsanaDeskConfig },
-) {
+): Promise<string> {
   if (!options.desk.tenantLinkField) {
     throw new Error("Set the tenant link field in the back desk.");
   }
@@ -820,6 +918,7 @@ async function writeTaskResult(
   } else {
     await moveTaskToNamedSection(job.asanaTaskGid, options.desk.doneStatus, projectGid, token, fetchImpl);
   }
+  return task.notes ?? "";
 }
 
 async function moveTaskToNamedSection(
@@ -1045,6 +1144,7 @@ async function leadSeEmail(
 }
 
 function statusOf(job: AsanaAccountJob): AsanaAccountStatus {
+  const delivery = lastDelivery.get(job);
   return {
     accepted: true,
     asanaTaskGid: job.asanaTaskGid,
@@ -1053,6 +1153,7 @@ function statusOf(job: AsanaAccountJob): AsanaAccountStatus {
     done: job.commented,
     failed: job.failed === true,
     detail: job.detail,
+    ...(delivery ? { dmSent: delivery.status === "sent", dmDetail: delivery.detail } : {}),
   };
 }
 

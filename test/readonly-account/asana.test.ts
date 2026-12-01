@@ -18,6 +18,7 @@ import {
   finishPendingAsanaAccounts,
   leadSeFromAsanaTask,
   resetAsanaDiscovery,
+  resendAsanaDm,
   resumeAsanaTask,
   statusField,
   tickAsanaAccounts,
@@ -106,6 +107,30 @@ function waitingJob(): AsanaAccountJob {
     commented: false,
     detail: "Account requested.",
     createdAt: "2026-10-22T00:00:00.000Z",
+  };
+}
+
+// The intake form writes this line into the task description.
+const SLACK_NOTES = "Slack User ID: U0AUACHKTDF";
+
+type SlackCall = { method: string; body: Record<string, unknown> };
+
+// A fake Slack Web API. Each reply can be overridden to simulate Slack errors.
+function slackFetch(replies: { open?: unknown; post?: unknown } = {}) {
+  const calls: SlackCall[] = [];
+  const fetchImpl: typeof fetch = async (url, init) => {
+    const target = String(url);
+    const method = target.split("/").pop() ?? "";
+    calls.push({ method, body: JSON.parse(String(init?.body)) });
+    const reply =
+      method === "conversations.open"
+        ? (replies.open ?? { ok: true, channel: { id: "D0001" } })
+        : (replies.post ?? { ok: true, channel: "D0001" });
+    return Response.json(reply);
+  };
+  return {
+    calls,
+    options: { token: "xoxb-test-token", fetchImpl, sleep: async () => {} },
   };
 }
 
@@ -431,14 +456,16 @@ describe("Asana test-drive requests", () => {
     const { accounts, routes } = rememberedAccounts();
     const { client, calls } = fakeTenant({ ...READY_ROUTES, ...routes });
     const store = memoryStore();
+    const slack = slackFetch();
     const options = {
       token: "asana-token",
       client,
       store,
       projectGid: "project-1",
       desk: testDesk(),
-      fetchImpl: asanaFetch(stories, { updates }) as typeof fetch,
+      fetchImpl: asanaFetch(stories, { updates, notes: SLACK_NOTES }) as typeof fetch,
       random: () => 0,
+      slack: slack.options,
     };
     const first = await acceptAsanaTask(TASK_GID, options);
     assert.equal(first.userId, "maya.chen");
@@ -466,7 +493,8 @@ describe("Asana test-drive requests", () => {
     assert.deepEqual(updates[3], { data: { custom_fields: { "field-status": "opt-implemented" } } });
     assert.equal(
       (updates[2] as { data: { notes?: string } }).data.notes,
-      `--- FULFILLMENT DETAILS ---
+      `Slack User ID: U0AUACHKTDF
+--- FULFILLMENT DETAILS ---
 STATUS: APPROVED
 TENANT_LINK: https://beta-25503.identitynow-demo.com
 SANDBOX_ACCOUNT: maya.chen@testmail.identitysoon.com
@@ -474,9 +502,16 @@ INITIAL_PASSWORD: 261856
 --- END FULFILLMENT DETAILS ---
 `,
     );
-    assert.equal(stories.length, 0);
+    assert.equal(first.dmSent, true);
+    assert.equal(slack.calls.map((call) => call.method).join(","), "conversations.open,chat.postMessage");
+    assert.deepEqual(slack.calls[0]?.body, { users: "U0AUACHKTDF" });
+    assert.match(String(slack.calls[1]?.body.text), /`261856`/);
+    assert.match(String(slack.calls[1]?.body.text), /`maya\.chen@testmail\.identitysoon\.com`/);
+    assert.equal(stories.length, 1);
+    assert.match(JSON.stringify(stories[0]), /sent to the requester by Slack DM/);
 
     const second = await acceptAsanaTask(TASK_GID, options);
+    assert.equal(slack.calls.length, 2);
     assert.equal(second.userId, "maya.chen");
     assert.equal(calls.filter((call) => call.method === "POST" && call.path === "/accounts/v1").length, 1);
     assert.equal(updates.length, 4);
@@ -549,17 +584,21 @@ INITIAL_PASSWORD: 261856
     const stories: unknown[] = [];
     const { client } = fakeTenant({ ...READY_ROUTES, ...WAITING_ACCOUNT });
     const store = memoryStore([waitingJob()]);
+    const slack = slackFetch();
     const [status] = await tickAsanaAccounts({
       token: "asana-token",
       client,
       store,
       projectGid: "project-1",
       desk: testDesk(),
-      fetchImpl: asanaFetch(stories) as typeof fetch,
+      fetchImpl: asanaFetch(stories, { notes: SLACK_NOTES }) as typeof fetch,
+      slack: slack.options,
     });
     assert.equal(status?.done, true);
     assert.equal(status?.userId, "luis.stone");
-    assert.equal(stories.length, 0);
+    assert.equal(status?.dmSent, true);
+    assert.equal(slack.calls.length, 2);
+    assert.equal(stories.length, 1);
   });
 
   it("leaves the task in Ready for TES until the invitation is sent", async () => {
@@ -696,6 +735,7 @@ INITIAL_PASSWORD: 261856
       ...READY_ROUTES,
       ...routes,
     });
+    const slack = slackFetch();
     const status = await acceptAsanaTask(TASK_GID, {
       token: "asana-token",
       client,
@@ -703,7 +743,8 @@ INITIAL_PASSWORD: 261856
       projectGid: "project-1",
       desk: testDesk(),
       random: () => 0,
-      fetchImpl: asanaFetch(stories) as typeof fetch,
+      fetchImpl: asanaFetch(stories, { notes: SLACK_NOTES }) as typeof fetch,
+      slack: slack.options,
     });
     const created = calls.filter((call) => call.method === "POST" && call.path === "/accounts/v1");
     assert.equal(created.length, 1);
@@ -714,7 +755,8 @@ INITIAL_PASSWORD: 261856
     assert.equal(attributes.status, "active");
     assert.equal(attributes.groups, undefined);
     assert.equal(status.done, true);
-    assert.equal(stories.length, 0);
+    assert.equal(status.dmSent, true);
+    assert.equal(stories.length, 1);
     assert.ok(calls.some((call) => call.path === "/beta/identities/invite"));
   });
 
@@ -1318,5 +1360,125 @@ INITIAL_PASSWORD: 261856
     assert.equal(status.failed, false);
     assert.equal(status.email, "maya.chen@testmail.identitysoon.com");
     assert.equal(calls.filter((call) => call.method === "POST" && call.path === "/accounts/v1").length, 1);
+  });
+});
+
+describe("Asana Slack DM", () => {
+  it("keeps the task Implemented and comments when Slack cannot deliver the DM", async () => {
+    const stories: unknown[] = [];
+    const updates: unknown[] = [];
+    const { client } = fakeTenant({ ...READY_ROUTES, ...WAITING_ACCOUNT });
+    const slack = slackFetch({ open: { ok: false, error: "user_not_found" } });
+    const [status] = await tickAsanaAccounts({
+      token: "asana-token",
+      client,
+      store: memoryStore([waitingJob()]),
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch(stories, { updates, notes: SLACK_NOTES }) as typeof fetch,
+      slack: slack.options,
+    });
+    assert.equal(status?.done, true);
+    assert.equal(status?.failed, false);
+    assert.equal(status?.dmSent, false);
+    assert.match(status?.dmDetail ?? "", /does not know this user ID/);
+    assert.deepEqual(updates.at(-1), { data: { custom_fields: { "field-status": "opt-implemented" } } });
+    assert.equal(stories.length, 1);
+    assert.match(JSON.stringify(stories[0]), /was not delivered/);
+    assert.match(JSON.stringify(stories[0]), /Resend DM/);
+  });
+
+  it("does not send the DM again when the job is advanced after a send", async () => {
+    const slack = slackFetch();
+    const job = { ...waitingJob(), dmSentAt: "2026-12-01T10:00:00.000Z", resetCode: "261856" };
+    const store = memoryStore([job]);
+    const { client } = fakeTenant({ ...READY_ROUTES, ...WAITING_ACCOUNT });
+    await tickAsanaAccounts({
+      token: "asana-token",
+      client,
+      store,
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch([], { notes: SLACK_NOTES }) as typeof fetch,
+      slack: slack.options,
+    });
+    assert.equal(slack.calls.length, 0);
+    assert.equal(store.load()[0]?.commented, true);
+  });
+
+  it("sends a new code when the DM is resent, and the old code is not used", async () => {
+    const stories: unknown[] = [];
+    const updates: unknown[] = [];
+    const { client, calls } = fakeTenant({
+      "POST /v2025/generate-password-reset-token/digit": () => ({ digitToken: "482913" }),
+    });
+    const slack = slackFetch();
+    const store = memoryStore([
+      { ...waitingJob(), commented: true, processed: true, inviteSent: true, detail: "Invitation sent." },
+    ]);
+    const status = await resendAsanaDm(TASK_GID, {
+      token: "asana-token",
+      client,
+      store,
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch(stories, {
+        updates,
+        notes: `${SLACK_NOTES}\n--- FULFILLMENT DETAILS ---\nSTATUS: APPROVED\nINITIAL_PASSWORD: 261856\n--- END FULFILLMENT DETAILS ---`,
+      }) as typeof fetch,
+      slack: slack.options,
+    });
+    assert.equal(calls.filter((call) => call.path.includes("generate-password-reset-token")).length, 1);
+    assert.equal(status.dmSent, true);
+    assert.equal(status.done, true);
+    assert.equal(status.failed, false);
+    const codeUpdate = updates.find((update) =>
+      Boolean((update as { data?: { custom_fields?: Record<string, string> } }).data?.custom_fields?.["field-code"]),
+    ) as { data: { custom_fields: Record<string, string> } };
+    assert.equal(codeUpdate.data.custom_fields["field-code"], "482913");
+    const notesUpdate = updates.find((update) =>
+      Boolean((update as { data?: { notes?: string } }).data?.notes),
+    ) as { data: { notes: string } };
+    assert.match(notesUpdate.data.notes, /^Slack User ID: U0AUACHKTDF\n--- FULFILLMENT DETAILS ---\nSTATUS: APPROVED\n/);
+    assert.match(notesUpdate.data.notes, /INITIAL_PASSWORD: 482913/);
+    assert.equal(slack.calls.map((call) => call.method).join(","), "conversations.open,chat.postMessage");
+    assert.match(String(slack.calls[1]?.body.text), /`482913`/);
+    assert.doesNotMatch(String(slack.calls[1]?.body.text), /261856/);
+    const saved = store.load()[0];
+    assert.equal(saved?.resetCode, "");
+    assert.ok(saved?.dmSentAt);
+    assert.match(JSON.stringify(stories[0]), /sent to the requester by Slack DM/);
+  });
+
+  it("refuses to resend the DM for a declined task", async () => {
+    const { client } = fakeTenant({});
+    await assert.rejects(
+      resendAsanaDm(TASK_GID, {
+        token: "asana-token",
+        client,
+        store: memoryStore([{ ...waitingJob(), commented: true, failed: true, detail: "Declined." }]),
+        projectGid: "project-1",
+        desk: testDesk(),
+        fetchImpl: asanaFetch([]) as typeof fetch,
+        slack: slackFetch().options,
+      }),
+      /was declined/,
+    );
+  });
+
+  it("refuses to resend the DM while the account is still being set up", async () => {
+    const { client } = fakeTenant({});
+    await assert.rejects(
+      resendAsanaDm(TASK_GID, {
+        token: "asana-token",
+        client,
+        store: memoryStore([waitingJob()]),
+        projectGid: "project-1",
+        desk: testDesk(),
+        fetchImpl: asanaFetch([]) as typeof fetch,
+        slack: slackFetch().options,
+      }),
+      /still being set up/,
+    );
   });
 });

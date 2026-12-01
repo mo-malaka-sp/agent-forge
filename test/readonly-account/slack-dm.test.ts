@@ -1,0 +1,179 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { sendTestDriveDm, slackUserIdFromNotes, testDriveDmText, type TestDriveDm } from "@/lib/readonly-account/slack-dm";
+
+const DM: TestDriveDm = {
+  slackUserId: "U0AUACHKTDF",
+  account: "jade.ortiz@testmail.identitysoon.com",
+  code: "261856",
+  tenantLink: "https://beta-25503.identitynow-demo.com",
+};
+
+type Reply = Response | ((method: string, body: Record<string, unknown>) => Response);
+
+// Replies come in order for each Slack method. A method with no queued reply gets ok.
+function fakeSlack(queued: Record<string, Reply[]> = {}) {
+  const calls: Array<{ method: string; body: Record<string, unknown>; token: string }> = [];
+  const sleeps: number[] = [];
+  const fetchImpl: typeof fetch = async (url, init) => {
+    const method = String(url).split("/").pop() ?? "";
+    const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+    const headers = init?.headers as Record<string, string>;
+    calls.push({ method, body, token: headers.Authorization });
+    const next = queued[method]?.shift();
+    if (typeof next === "function") {
+      return next(method, body);
+    }
+    if (next) {
+      return next;
+    }
+    return Response.json(
+      method === "conversations.open" ? { ok: true, channel: { id: "D0001" } } : { ok: true, channel: "D0001" },
+    );
+  };
+  return {
+    calls,
+    sleeps,
+    options: {
+      token: "xoxb-test-token",
+      fetchImpl,
+      sleep: async (ms: number) => {
+        sleeps.push(ms);
+      },
+      now: () => Date.parse("2026-12-01T10:00:00.000Z"),
+    },
+  };
+}
+
+describe("Slack User ID from the task description", () => {
+  it("reads the plain line the intake form writes", () => {
+    assert.equal(slackUserIdFromNotes("Requester: Mo\nSlack User ID: U0AUACHKTDF\n\nThis task"), "U0AUACHKTDF");
+  });
+
+  it("accepts Enterprise Grid W-prefixed IDs", () => {
+    assert.equal(slackUserIdFromNotes("Slack User ID: W012ABCDEF"), "W012ABCDEF");
+  });
+
+  it("returns an empty value when the label is missing or the ID is malformed", () => {
+    assert.equal(slackUserIdFromNotes("Requester: Mo"), "");
+    assert.equal(slackUserIdFromNotes("Slack User ID: INVALID"), "");
+    assert.equal(slackUserIdFromNotes("Slack User ID: X0AUACHKTDF"), "");
+  });
+});
+
+describe("Test Drive DM", () => {
+  it("opens a DM and posts the code, account and expiry", async () => {
+    const slack = fakeSlack();
+    const result = await sendTestDriveDm(DM, slack.options);
+    assert.equal(result.status, "sent");
+    assert.equal(result.sentAt, "2026-12-01T10:00:00.000Z");
+    assert.deepEqual(
+      slack.calls.map((call) => call.method),
+      ["conversations.open", "chat.postMessage"],
+    );
+    assert.deepEqual(slack.calls[0]?.body, { users: "U0AUACHKTDF" });
+    assert.equal(slack.calls[1]?.body.channel, "D0001");
+    assert.equal(slack.calls[1]?.body.unfurl_links, false);
+    assert.equal(slack.calls[0]?.token, "Bearer xoxb-test-token");
+  });
+
+  it("never returns the bot token in the result", async () => {
+    const slack = fakeSlack();
+    const result = await sendTestDriveDm(DM, slack.options);
+    assert.doesNotMatch(JSON.stringify(result), /xoxb-test-token/);
+  });
+
+  it("does not call Slack when the bot token is not set", async () => {
+    const slack = fakeSlack();
+    const result = await sendTestDriveDm(DM, { ...slack.options, token: "" });
+    assert.equal(result.status, "missing_slack_credentials");
+    assert.equal(slack.calls.length, 0);
+  });
+
+  it("does not call Slack when the requester has no valid ID", async () => {
+    const slack = fakeSlack();
+    const result = await sendTestDriveDm({ ...DM, slackUserId: "INVALID" }, slack.options);
+    assert.equal(result.status, "invalid_slack_user");
+    assert.equal(slack.calls.length, 0);
+  });
+
+  it("waits for the rate limit and then sends", async () => {
+    const slack = fakeSlack({
+      "conversations.open": [new Response("", { status: 429, headers: { "Retry-After": "3" } })],
+    });
+    const result = await sendTestDriveDm(DM, slack.options);
+    assert.equal(result.status, "sent");
+    assert.deepEqual(slack.sleeps, [3_000]);
+    assert.equal(slack.calls.filter((call) => call.method === "conversations.open").length, 2);
+  });
+
+  it("retries a Slack server error and then sends", async () => {
+    const slack = fakeSlack({
+      "chat.postMessage": [new Response("boom", { status: 503 })],
+    });
+    const result = await sendTestDriveDm(DM, slack.options);
+    assert.equal(result.status, "sent");
+    assert.equal(slack.calls.filter((call) => call.method === "chat.postMessage").length, 2);
+    assert.deepEqual(slack.sleeps, [1_000]);
+  });
+
+  it("reports slack_unavailable after the last retry fails", async () => {
+    const slack = fakeSlack({
+      "conversations.open": [
+        new Response("boom", { status: 500 }),
+        new Response("boom", { status: 500 }),
+        new Response("boom", { status: 500 }),
+      ],
+    });
+    const result = await sendTestDriveDm(DM, slack.options);
+    assert.equal(result.status, "slack_unavailable");
+    assert.match(result.detail, /did not answer conversations\.open/);
+    assert.equal(slack.calls.length, 3);
+  });
+
+  it("does not retry a user that Slack does not know", async () => {
+    const slack = fakeSlack({
+      "conversations.open": [Response.json({ ok: false, error: "user_not_found" })],
+    });
+    const result = await sendTestDriveDm(DM, slack.options);
+    assert.equal(result.status, "user_not_found");
+    assert.equal(slack.calls.length, 1);
+  });
+
+  it("explains a missing scope so the fix is clear", async () => {
+    const slack = fakeSlack({
+      "conversations.open": [Response.json({ ok: false, error: "missing_scope" })],
+    });
+    const result = await sendTestDriveDm(DM, slack.options);
+    assert.equal(result.status, "missing_scope");
+    assert.match(result.detail, /im:write/);
+  });
+
+  it("reports a rejected token without retrying", async () => {
+    const slack = fakeSlack({
+      "conversations.open": [Response.json({ ok: false, error: "invalid_auth" })],
+    });
+    const result = await sendTestDriveDm(DM, slack.options);
+    assert.equal(result.status, "not_authorized");
+    assert.equal(slack.calls.length, 1);
+  });
+
+  it("does not report sent when the post itself is rejected", async () => {
+    const slack = fakeSlack({
+      "chat.postMessage": [Response.json({ ok: false, error: "channel_not_found" })],
+    });
+    const result = await sendTestDriveDm(DM, slack.options);
+    assert.equal(result.status, "slack_rejected");
+    assert.match(result.detail, /channel_not_found/);
+  });
+});
+
+describe("Test Drive DM text", () => {
+  it("wraps the account and code in backticks so Slack does not link them", () => {
+    const text = testDriveDmText(DM);
+    assert.match(text, /Account: `jade\.ortiz@testmail\.identitysoon\.com`/);
+    assert.match(text, /One-time code: `261856` \(valid for 60 minutes\)/);
+    assert.match(text, /Enter the code `261856`/);
+  });
+});

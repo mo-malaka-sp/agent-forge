@@ -99,6 +99,25 @@ export function ReadonlyAccountPanel() {
   const [asanaJobs, setAsanaJobs] = useState<
     Array<{ userId: string; detail: string; done: boolean }>
   >([]);
+  const [resendTaskGid, setResendTaskGid] = useState("");
+  const [resendBusy, setResendBusy] = useState(false);
+  const [resendResult, setResendResult] = useState<string | null>(null);
+
+  async function resendDm() {
+    setResendBusy(true);
+    setResendResult(null);
+    try {
+      const result = await post<{ dmSent?: boolean; dmDetail?: string }>(
+        "/api/readonly-account/asana/resend-dm",
+        { taskGid: resendTaskGid.trim() },
+      );
+      setResendResult(result.dmDetail ?? "The DM was sent again.");
+    } catch (caught) {
+      setResendResult(caught instanceof Error ? caught.message : "The DM could not be sent again.");
+    } finally {
+      setResendBusy(false);
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -490,6 +509,30 @@ export function ReadonlyAccountPanel() {
               ))}
             </ul>
           ) : null}
+        <div className="space-y-2 rounded-md border border-zinc-200 p-3 dark:border-zinc-800">
+          <p className="text-xs text-zinc-600 dark:text-zinc-400">
+            Resend the Slack DM when the requester did not get it. This issues a new 60-minute code and updates the
+            task. Use the Asana task ID.
+          </p>
+          <div className="flex gap-2">
+            <input
+              aria-label="Asana task ID"
+              value={resendTaskGid}
+              onChange={(event) => setResendTaskGid(event.target.value)}
+              placeholder="Asana task ID"
+              className="w-48 rounded-md border border-zinc-300 bg-transparent px-2 py-1 text-xs dark:border-zinc-700"
+            />
+            <button
+              type="button"
+              disabled={resendBusy || !resendTaskGid.trim()}
+              onClick={() => void resendDm()}
+              className="rounded-md border border-zinc-300 px-3 py-1 text-xs font-medium disabled:opacity-50 dark:border-zinc-700"
+            >
+              {resendBusy ? "Sending…" : "Resend Slack DM"}
+            </button>
+          </div>
+          {resendResult ? <p className="text-xs text-zinc-700 dark:text-zinc-300">{resendResult}</p> : null}
+        </div>
       </section>
     </div>
   );

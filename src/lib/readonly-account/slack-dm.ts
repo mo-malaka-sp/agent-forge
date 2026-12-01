@@ -1,0 +1,202 @@
+const SLACK_API = "https://slack.com/api";
+const REQUEST_TIMEOUT_MS = 8_000;
+const MAX_ATTEMPTS = 3;
+const MAX_WAIT_MS = 30_000;
+// Slack Enterprise Grid can issue W-prefixed IDs as well as U-prefixed ones.
+const SLACK_USER_ID = /^[UW][A-Z0-9]{5,20}$/;
+const SLACK_USER_ID_LINE = /^\s*Slack User ID:\s*([UW][A-Z0-9]{5,20})\s*$/im;
+// Slack errors that can clear up on their own. Anything else is permanent for this request.
+const RETRYABLE_ERRORS = new Set(["ratelimited", "internal_error", "service_unavailable", "fatal_error", "request_timeout"]);
+const AUTH_ERRORS = new Set(["invalid_auth", "not_authed", "token_revoked", "token_expired", "account_inactive"]);
+const SCOPE_ERRORS = new Set(["missing_scope", "not_allowed_token_type"]);
+const USER_ERRORS = new Set(["user_not_found", "users_not_found", "user_not_visible"]);
+
+export type DmOutcome =
+  | "sent"
+  | "missing_slack_credentials"
+  | "invalid_slack_user"
+  | "user_not_found"
+  | "missing_scope"
+  | "not_authorized"
+  | "slack_unavailable"
+  | "slack_rejected";
+
+export type DmResult = {
+  status: DmOutcome;
+  detail: string;
+  sentAt?: string;
+};
+
+export type SlackDmOptions = {
+  token?: string;
+  fetchImpl?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+};
+
+export type TestDriveDm = {
+  slackUserId: string;
+  account: string;
+  code: string;
+  tenantLink: string;
+};
+
+type SlackReply = {
+  ok: boolean;
+  error?: string;
+  transient?: boolean;
+  retryAfterMs?: number;
+  channel?: { id?: string };
+};
+
+// The intake form writes "Slack User ID: <id>" into the task description. Only the
+// plain line is read, so Asana's HTML wrapping cannot split the value.
+export function slackUserIdFromNotes(notes: string): string {
+  return notes.match(SLACK_USER_ID_LINE)?.[1] ?? "";
+}
+
+export function testDriveDmText(input: Omit<TestDriveDm, "slackUserId">): string {
+  // Backticks keep the email and code from being auto-linked or mis-read.
+  return [
+    "Your SAF Test Drive is ready.",
+    "",
+    `Tenant: ${input.tenantLink}`,
+    `Account: \`${input.account}\``,
+    `One-time code: \`${input.code}\` (valid for 60 minutes)`,
+    "",
+    "To sign in:",
+    `1. Open ${input.tenantLink}.`,
+    "2. Choose Forgot password, then enter your account email.",
+    `3. Enter the code \`${input.code}\` and set your own password.`,
+    "",
+    "Do not share this code. If it has expired, ask your SE to resend it.",
+  ].join("\n");
+}
+
+export async function sendTestDriveDm(input: TestDriveDm, options: SlackDmOptions = {}): Promise<DmResult> {
+  const token = (options.token ?? process.env.SLACK_BOT_TOKEN ?? "").trim();
+  if (!token) {
+    return { status: "missing_slack_credentials", detail: "Slack bot token is not set. The DM was not sent." };
+  }
+  const slackUserId = input.slackUserId.trim();
+  if (!SLACK_USER_ID.test(slackUserId)) {
+    return {
+      status: "invalid_slack_user",
+      detail: "The task has no valid Slack User ID. The DM was not sent.",
+    };
+  }
+  const opened = await callWithRetry(token, "conversations.open", { users: slackUserId }, options);
+  if (!opened.ok) {
+    return failure(opened, "conversations.open");
+  }
+  const channel = opened.channel?.id ?? "";
+  if (!channel) {
+    return { status: "slack_rejected", detail: "Slack did not open a direct message with the requester." };
+  }
+  const posted = await callWithRetry(
+    token,
+    "chat.postMessage",
+    {
+      channel,
+      text: testDriveDmText({ account: input.account, code: input.code, tenantLink: input.tenantLink }),
+      unfurl_links: false,
+      unfurl_media: false,
+    },
+    options,
+  );
+  if (!posted.ok) {
+    return failure(posted, "chat.postMessage");
+  }
+  const sentAt = new Date((options.now ?? Date.now)()).toISOString();
+  return { status: "sent", detail: `Slack DM sent at ${sentAt}.`, sentAt };
+}
+
+function failure(reply: SlackReply, method: string): DmResult {
+  if (reply.transient) {
+    return {
+      status: "slack_unavailable",
+      detail: `Slack did not answer ${method} after ${MAX_ATTEMPTS} tries. The DM was not sent. Resend it once Slack is back.`,
+    };
+  }
+  const error = reply.error ?? "unknown_error";
+  if (AUTH_ERRORS.has(error)) {
+    return { status: "not_authorized", detail: `Slack rejected the bot token (${error}). Check SLACK_BOT_TOKEN.` };
+  }
+  if (SCOPE_ERRORS.has(error)) {
+    return {
+      status: "missing_scope",
+      detail: `The Slack bot is missing a scope for ${method} (${error}). Add im:write and reinstall the app.`,
+    };
+  }
+  if (USER_ERRORS.has(error)) {
+    return { status: "user_not_found", detail: `Slack does not know this user ID in the bot's workspace (${error}).` };
+  }
+  return { status: "slack_rejected", detail: `Slack rejected ${method} (${error}). The DM was not sent.` };
+}
+
+async function callWithRetry(
+  token: string,
+  method: string,
+  body: Record<string, unknown>,
+  options: SlackDmOptions,
+): Promise<SlackReply> {
+  const sleep = options.sleep ?? defaultSleep;
+  let last: SlackReply = { ok: false, transient: true };
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    last = await callSlack(token, method, body, options.fetchImpl ?? fetch);
+    if (last.ok) {
+      return last;
+    }
+    const retryable = last.transient === true || RETRYABLE_ERRORS.has(last.error ?? "");
+    if (!retryable || attempt === MAX_ATTEMPTS) {
+      return last;
+    }
+    const backoff = Math.min(MAX_WAIT_MS, last.retryAfterMs ?? 1_000 * 2 ** (attempt - 1));
+    await sleep(backoff);
+  }
+  return last;
+}
+
+async function callSlack(
+  token: string,
+  method: string,
+  body: Record<string, unknown>,
+  fetchImpl: typeof fetch,
+): Promise<SlackReply> {
+  let response: Response;
+  try {
+    response = await fetchImpl(`${SLACK_API}/${method}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json; charset=utf-8",
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+  } catch {
+    return { ok: false, transient: true };
+  }
+  if (response.status === 429) {
+    const seconds = Number(response.headers.get("retry-after") ?? "1");
+    return { ok: false, transient: true, retryAfterMs: Math.max(1, seconds) * 1_000 };
+  }
+  if (response.status >= 500) {
+    return { ok: false, transient: true };
+  }
+  let payload: { ok?: boolean; error?: string; channel?: { id?: string } } = {};
+  try {
+    payload = (await response.json()) as typeof payload;
+  } catch {
+    return { ok: false, transient: true };
+  }
+  if (payload.ok === true) {
+    return { ok: true, channel: payload.channel };
+  }
+  // Only the error code is kept. The token and the message text never leave this module.
+  return { ok: false, error: payload.error ?? "unknown_error" };
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}

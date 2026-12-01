@@ -49,6 +49,9 @@ async function POSTUnscoped(request: Request) {
         } else if (!status.done) {
           await appendWebhookLog(store, `Task ${taskGid} was not finished. ${status.detail}`);
         }
+        if (status.dmDetail) {
+          await appendWebhookLog(store, `Task ${taskGid} Slack DM: ${status.dmDetail}`);
+        }
         return status;
       },
       record: (message) => appendWebhookLog(store, message).then(() => undefined),
