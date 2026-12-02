@@ -16,7 +16,13 @@ import {
   findProjectGid,
   findSectionGid,
 } from "@/lib/readonly-account/asana-webhook";
-import { type DmResult, type SlackDmOptions, sendTestDriveDm, slackUserIdFromNotes } from "@/lib/readonly-account/slack-dm";
+import {
+  type DmResult,
+  type SlackDmOptions,
+  sendDeclineDm,
+  sendTestDriveDm,
+  slackUserIdFromNotes,
+} from "@/lib/readonly-account/slack-dm";
 import { getSafPocStore, type SafPocStore } from "@/lib/saf-poc/storage";
 import {
   activateTestAccount,
@@ -669,13 +675,61 @@ async function failTask(
     const reason = error instanceof Error ? error.message : "Asana did not save the comment.";
     job.detail = `${message} ${reason}`;
   }
+  let declined = false;
   try {
     await setTaskStatus(job.asanaTaskGid, options.desk.declinedStatus, options);
+    declined = true;
   } catch (error) {
     const reason = error instanceof Error ? error.message : "Asana did not set Declined.";
     job.detail = `${job.detail} ${reason}`;
   }
+  // The requester is told only once the task really is Declined.
+  if (declined) {
+    const result = await notifyDeclinedTask(job.asanaTaskGid, message, options);
+    lastDelivery.set(job, { ...result, detail: `Decline notice: ${result.detail}` });
+  }
   persistJob(store, job);
+}
+
+// Tells the requester by Slack DM that the task was declined, with the reason. The team
+// already has the reason in the task notes and comment. A failed DM is noted on the task.
+export async function notifyDeclinedTask(
+  taskGid: string,
+  reason: string,
+  options: AsanaCallOptions & { desk?: AsanaDeskConfig } = {},
+): Promise<DmResult> {
+  const desk = options.desk ?? await loadAsanaDesk();
+  const token = asanaAccessToken(options.token, desk);
+  const fetchImpl = options.fetchImpl ?? fetch;
+  let notes = "";
+  try {
+    notes = (await fetchAsanaTask(taskGid, token, fetchImpl, true)).notes ?? "";
+  } catch {
+    // Without the notes there is no Slack User ID, and the result says so.
+  }
+  const result = await sendDeclineDm({ slackUserId: slackUserIdFromNotes(notes), reason }, options.slack);
+  console.log(
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      taskGid,
+      kind: "decline",
+      deliveryStatus: result.status,
+    }),
+  );
+  if (result.status !== "sent") {
+    const at = new Date().toISOString();
+    try {
+      await commentAsanaOnce(
+        taskGid,
+        `SAF Test Drive\nThe decline notice was not delivered by Slack DM at ${at}. ${result.detail}`,
+        token,
+        fetchImpl,
+      );
+    } catch {
+      // The webhook log and the server log still hold the outcome.
+    }
+  }
+  return result;
 }
 
 export async function declineAsanaTask(taskGid: string, options: AsanaCallOptions = {}): Promise<void> {

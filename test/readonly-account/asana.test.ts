@@ -17,6 +17,7 @@ import {
   fieldByName,
   finishPendingAsanaAccounts,
   leadSeFromAsanaTask,
+  notifyDeclinedTask,
   resetAsanaDiscovery,
   resendAsanaDm,
   resumeAsanaTask,
@@ -807,6 +808,7 @@ INITIAL_PASSWORD: 261856
 TENANT_LINK: https://beta-25503.identitynow-demo.com
 SANDBOX_ACCOUNT: luis.stone@example.com
 INITIAL_PASSWORD: 261856`;
+    const slack = slackFetch();
     const [status] = await tickAsanaAccounts({
       token: "asana-token",
       client,
@@ -814,7 +816,13 @@ INITIAL_PASSWORD: 261856`;
       projectGid: "project-1",
       desk: testDesk(),
       fetchImpl: asanaFetch(stories, { updates, notes: existing }) as typeof fetch,
+      slack: slack.options,
     });
+    assert.equal(slack.calls.map((call) => call.method).join(","), "conversations.open,chat.postMessage");
+    assert.deepEqual(slack.calls[0]?.body, { users: "U0AUACHKTDF" });
+    assert.match(String(slack.calls[1]?.body.text), /Status: DECLINED/);
+    assert.match(String(slack.calls[1]?.body.text), /Reason: Reset code was not issued/);
+    assert.match(status?.dmDetail ?? "", /^Decline notice: Slack DM sent/);
     assert.equal(status?.failed, true);
     assert.match(status?.detail ?? "", /Reset code was not issued/);
     assert.match(JSON.stringify(stories[0]), /Reset code was not issued/);
@@ -1481,6 +1489,85 @@ describe("Asana Slack DM", () => {
       }),
       /still being set up/,
     );
+  });
+});
+
+describe("Asana decline notice", () => {
+  const refused = {
+    "POST /v2025/generate-password-reset-token/digit": () => ({
+      __httpStatus: 403,
+      message: "Digit token password reset is disabled.",
+    }),
+  };
+
+  it("keeps the task Declined and comments when the decline DM cannot be delivered", async () => {
+    const stories: unknown[] = [];
+    const updates: unknown[] = [];
+    const { client } = fakeTenant({ ...READY_ROUTES, ...WAITING_ACCOUNT, ...refused });
+    const slack = slackFetch({ open: { ok: false, error: "user_not_found" } });
+    const [status] = await tickAsanaAccounts({
+      token: "asana-token",
+      client,
+      store: memoryStore([waitingJob()]),
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch(stories, { updates, notes: SLACK_NOTES }) as typeof fetch,
+      slack: slack.options,
+    });
+    assert.equal(status?.failed, true);
+    assert.deepEqual(updates.at(-1), { data: { custom_fields: { "field-status": "opt-declined" } } });
+    assert.equal(stories.length, 2);
+    assert.match(JSON.stringify(stories[1]), /decline notice was not delivered/);
+  });
+
+  it("does not send a decline DM when the task could not be set to Declined", async () => {
+    const stories: unknown[] = [];
+    const { client } = fakeTenant({ ...READY_ROUTES, ...WAITING_ACCOUNT, ...refused });
+    const slack = slackFetch();
+    const base = asanaFetch(stories, { notes: SLACK_NOTES });
+    const noStatusWrite: typeof fetch = async (url, init) => {
+      const writesStatus =
+        (init?.method ?? "GET") === "PUT" && String(init?.body ?? "").includes("opt-declined");
+      return writesStatus ? new Response("no", { status: 500 }) : base(url, init);
+    };
+    await tickAsanaAccounts({
+      token: "asana-token",
+      client,
+      store: memoryStore([waitingJob()]),
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: noStatusWrite,
+      slack: slack.options,
+    });
+    assert.equal(slack.calls.length, 0);
+  });
+
+  it("sends the decline DM for a failure reported outside the job", async () => {
+    const slack = slackFetch();
+    const stories: unknown[] = [];
+    const result = await notifyDeclinedTask(TASK_GID, "SailPoint API returned HTTP 503 for POST /accounts/v1.", {
+      token: "asana-token",
+      desk: testDesk(),
+      fetchImpl: asanaFetch(stories, { notes: SLACK_NOTES }) as typeof fetch,
+      slack: slack.options,
+    });
+    assert.equal(result.status, "sent");
+    assert.match(String(slack.calls[1]?.body.text), /HTTP 503/);
+    assert.equal(stories.length, 0);
+  });
+
+  it("notes on the task that a decline cannot be sent when there is no Slack User ID", async () => {
+    const slack = slackFetch();
+    const stories: unknown[] = [];
+    const result = await notifyDeclinedTask(TASK_GID, "No reason.", {
+      token: "asana-token",
+      desk: testDesk(),
+      fetchImpl: asanaFetch(stories, { notes: "Requester: Mo" }) as typeof fetch,
+      slack: slack.options,
+    });
+    assert.equal(result.status, "invalid_slack_user");
+    assert.equal(slack.calls.length, 0);
+    assert.match(JSON.stringify(stories[0]), /decline notice was not delivered/);
   });
 });
 

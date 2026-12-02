@@ -2,6 +2,7 @@ const SLACK_API = "https://slack.com/api";
 const REQUEST_TIMEOUT_MS = 8_000;
 const MAX_ATTEMPTS = 3;
 const MAX_WAIT_MS = 30_000;
+const MAX_REASON_LENGTH = 400;
 // Slack Enterprise Grid can issue W-prefixed IDs as well as U-prefixed ones.
 const SLACK_USER_ID = /^[UW][A-Z0-9]{5,20}$/;
 const SLACK_USER_ID_LINE = /^\s*Slack User ID:\s*([UW][A-Z0-9]{5,20})\s*$/im;
@@ -73,12 +74,52 @@ export function testDriveDmText(input: Omit<TestDriveDm, "slackUserId">): string
   ].join("\n");
 }
 
+// Slack treats & < > as control characters, so a reason cannot create a mention or link.
+function escapeSlack(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+
+export function declineDmText(input: { slackUserId: string; reason: string }): string {
+  const reason = escapeSlack(input.reason.replace(/\s+/g, " ").trim().slice(0, MAX_REASON_LENGTH));
+  return [
+    "SAF Test Drive Request Update",
+    "",
+    `Hi <@${input.slackUserId}>,`,
+    "",
+    "Your SAF Test Drive request could not be completed at this time.",
+    "",
+    "- Status: DECLINED",
+    `- Reason: ${reason || "No specific reason provided."}`,
+    "",
+    "Next Steps: Please follow up with the team in #saf-testdrive-requests if you need assistance or believe this was declined in error.",
+  ].join("\n");
+}
+
 export async function sendTestDriveDm(input: TestDriveDm, options: SlackDmOptions = {}): Promise<DmResult> {
+  return deliverDm(
+    input.slackUserId,
+    () => testDriveDmText({ account: input.account, code: input.code, tenantLink: input.tenantLink }),
+    options,
+  );
+}
+
+export async function sendDeclineDm(
+  input: { slackUserId: string; reason: string },
+  options: SlackDmOptions = {},
+): Promise<DmResult> {
+  return deliverDm(input.slackUserId, () => declineDmText(input), options);
+}
+
+async function deliverDm(
+  rawSlackUserId: string,
+  buildText: () => string,
+  options: SlackDmOptions,
+): Promise<DmResult> {
   const token = (options.token ?? process.env.SLACK_BOT_TOKEN ?? "").trim();
   if (!token) {
     return { status: "missing_slack_credentials", detail: "Slack bot token is not set. The DM was not sent." };
   }
-  const slackUserId = input.slackUserId.trim();
+  const slackUserId = rawSlackUserId.trim();
   if (!SLACK_USER_ID.test(slackUserId)) {
     return {
       status: "invalid_slack_user",
@@ -98,7 +139,7 @@ export async function sendTestDriveDm(input: TestDriveDm, options: SlackDmOption
     "chat.postMessage",
     {
       channel,
-      text: testDriveDmText({ account: input.account, code: input.code, tenantLink: input.tenantLink }),
+      text: buildText(),
       unfurl_links: false,
       unfurl_media: false,
     },
@@ -115,7 +156,7 @@ function failure(reply: SlackReply, method: string): DmResult {
   if (reply.transient) {
     return {
       status: "slack_unavailable",
-      detail: `Slack did not answer ${method} after ${MAX_ATTEMPTS} tries. The DM was not sent. Resend it once Slack is back.`,
+      detail: `Slack did not answer ${method} after ${MAX_ATTEMPTS} tries. The DM was not sent.`,
     };
   }
   const error = reply.error ?? "unknown_error";

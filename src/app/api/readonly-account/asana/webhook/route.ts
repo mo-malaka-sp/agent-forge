@@ -7,6 +7,7 @@ import {
   commentAsanaOnce,
   declineAsanaTask,
   describeTaskStatus,
+  notifyDeclinedTask,
   resumeAsanaTask,
   writeTaskErrorNotes,
 } from "@/lib/readonly-account/asana";
@@ -88,10 +89,16 @@ async function POSTUnscoped(request: Request) {
           // The comment still records the error when the description update fails.
         }
         await commentAsanaOnce(taskGid, `SAF Test Drive\n${message}`, token);
+        let declined = false;
         try {
           await declineAsanaTask(taskGid, { token, desk });
+          declined = true;
         } catch {
           // The comment already records the error when the status update fails.
+        }
+        if (declined) {
+          const result = await notifyDeclinedTask(taskGid, message, { token, desk });
+          await appendWebhookLog(store, `Task ${taskGid} decline notice: ${result.detail}`);
         }
       },
       readSecret: (stashGid) => readStashSecret(token, stashGid),
