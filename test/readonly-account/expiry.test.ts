@@ -7,6 +7,8 @@ import {
   deprovisionTestDriveIdentity,
   EXPIRY_PREFIX,
   expiryKey,
+  expiryTestMinutes,
+  nextExpiry,
   parseExpiryAction,
   recordTestDriveAccounts,
   sweepTestDriveExpiries,
@@ -70,6 +72,16 @@ describe("Business-day expiry", () => {
   it("counts ten Monday-to-Friday days from the creation date", () => {
     // Tue 1 Dec + 10 business days = Tue 15 Dec 2026 (weekends are skipped).
     assert.equal(addBusinessDays(new Date(CREATED), 10).toISOString().slice(0, 10), "2026-12-15");
+  });
+
+  it("uses minutes instead of business days only when the test variable is set", () => {
+    assert.equal(expiryTestMinutes({}), null);
+    assert.equal(expiryTestMinutes({ READONLY_EXPIRY_TEST_MINUTES: "0" }), null);
+    assert.equal(expiryTestMinutes({ READONLY_EXPIRY_TEST_MINUTES: "abc" }), null);
+    assert.equal(expiryTestMinutes({ READONLY_EXPIRY_TEST_MINUTES: " 5 " }), 5);
+    const from = new Date(CREATED);
+    assert.equal(nextExpiry(from, { READONLY_EXPIRY_TEST_MINUTES: "5" }).toISOString(), "2026-12-01T10:05:00.000Z");
+    assert.equal(nextExpiry(from, {}).toISOString().slice(0, 10), "2026-12-15");
   });
 
   it("starts the clock at creation and records every account with the same date", async () => {

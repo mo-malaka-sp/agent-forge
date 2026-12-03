@@ -18,6 +18,10 @@ Parameters:
     Default: ""
     NoEcho: true
     Description: Shared token for the condition-run worker callback
+  ExpirySweepSchedule:
+    Type: String
+    Default: cron(0 9 * * ? *)
+    Description: When the Test Drive expiry sweep runs. Use rate(1 minute) only while testing short expiries.
 
 Conditions:
   AttachComputePolicy: !Not [!Equals [!Ref AmplifyComputeRoleName, ""]]
@@ -174,8 +178,8 @@ Resources:
     Type: AWS::Events::Rule
     Condition: ConfigureWorker
     Properties:
-      # 09:00 UTC daily (01:00 PST). Business-day counting uses UTC dates.
-      ScheduleExpression: cron(0 9 * * ? *)
+      # Default 09:00 UTC daily (01:00 PST). Business-day counting uses UTC dates.
+      ScheduleExpression: !Ref ExpirySweepSchedule
       State: ENABLED
       Targets:
         - Id: ReadonlyExpirySweep

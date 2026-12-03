@@ -5,6 +5,8 @@ const tableName = process.env.SAF_POC_TABLE_NAME || "agentforge-saf-poc";
 const roleName = process.env.AMPLIFY_COMPUTE_ROLE_NAME || "";
 const workerCallbackUrl = process.env.SAF_POC_WORKER_CALLBACK_URL || "";
 const workerToken = process.env.SAF_POC_WORKER_TOKEN || "";
+// Optional. Leave unset for the daily default. Set to "rate(1 minute)" only while testing short expiries.
+const expirySweepSchedule = process.env.SAF_POC_EXPIRY_SWEEP_SCHEDULE || "cron(0 9 * * ? *)";
 
 execFileSync(
   "aws",
@@ -22,6 +24,7 @@ execFileSync(
     `AmplifyComputeRoleName=${roleName}`,
     `WorkerCallbackUrl=${workerCallbackUrl}`,
     `WorkerToken=${workerToken}`,
+    `ExpirySweepSchedule=${expirySweepSchedule}`,
   ],
   { stdio: "inherit" },
 );

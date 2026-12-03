@@ -9,6 +9,27 @@ export const EXPIRY_PREFIX = "READONLY_EXPIRY#";
 export const EXPIRY_BUSINESS_DAYS = 10;
 export const EXPIRY_PROMPT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
+// Testing only. When READONLY_EXPIRY_TEST_MINUTES is a positive number, accounts expire that many
+// minutes after they are created (or extended) instead of after 10 business days. Remove the
+// variable to go back to 10 business days.
+export function expiryTestMinutes(env: NodeJS.ProcessEnv = process.env): number | null {
+  const minutes = Number(env.READONLY_EXPIRY_TEST_MINUTES?.trim());
+  return Number.isFinite(minutes) && minutes > 0 ? minutes : null;
+}
+
+export function nextExpiry(from: Date, env: NodeJS.ProcessEnv = process.env): Date {
+  const testMinutes = expiryTestMinutes(env);
+  if (testMinutes !== null) {
+    return new Date(from.getTime() + testMinutes * 60 * 1000);
+  }
+  return addBusinessDays(from, EXPIRY_BUSINESS_DAYS);
+}
+
+function extensionLabel(env: NodeJS.ProcessEnv = process.env): string {
+  const testMinutes = expiryTestMinutes(env);
+  return testMinutes !== null ? `${testMinutes} minutes (test mode)` : `${EXPIRY_BUSINESS_DAYS} business days`;
+}
+
 export type ExpiryAccount = {
   account: string;
   signInName: string;
@@ -76,7 +97,7 @@ export async function recordTestDriveAccounts(
     await store.put<ExpiryRecord>(key, { ...existing, slackUserId: input.slackUserId });
     return;
   }
-  const expiresAt = addBusinessDays(new Date(input.createdAt), EXPIRY_BUSINESS_DAYS).toISOString();
+  const expiresAt = nextExpiry(new Date(input.createdAt)).toISOString();
   await store.put<ExpiryRecord>(key, {
     taskGid: input.taskGid,
     slackUserId: input.slackUserId,
@@ -191,7 +212,7 @@ export async function decideTestDriveExpiry(
     return { ok: true, message: "These Test Drive accounts were already removed." };
   }
   if (input.action === "extend") {
-    const expiresAt = addBusinessDays(now, EXPIRY_BUSINESS_DAYS).toISOString();
+    const expiresAt = nextExpiry(now).toISOString();
     await store.put<ExpiryRecord>(key, {
       ...record,
       promptedAt: undefined,
@@ -199,7 +220,7 @@ export async function decideTestDriveExpiry(
     });
     return {
       ok: true,
-      message: `Extended for ${EXPIRY_BUSINESS_DAYS} business days, until ${expiresAt.slice(0, 10)}. We will ask again when it expires.`,
+      message: `Extended for ${extensionLabel()}, until ${expiresAt.slice(0, 10)}. We will ask again when it expires.`,
     };
   }
   // An account without its identity cannot be removed here. Say so, rather than mark it removed.
