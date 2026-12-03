@@ -240,14 +240,6 @@ function checkedButtonUrl(url: string): string {
   return url;
 }
 
-// Opens the computer's default mail app (the Outlook app on Mac or Windows when it is the default).
-export function outlookAppDraftUrl(input: DraftInput): string {
-  const { subject, body } = customerEmailTemplate(input);
-  // mailto bodies use CRLF line breaks.
-  const encodedBody = encodeURIComponent(body).replace(/%0A/g, "%0D%0A");
-  return checkedButtonUrl(`mailto:?subject=${encodeURIComponent(subject)}&body=${encodedBody}`);
-}
-
 // Opens Outlook on the web in the browser.
 export function outlookWebDraftUrl(input: DraftInput): string {
   const { subject, body } = customerEmailTemplate(input);
@@ -260,7 +252,7 @@ export function outlookWebDraftUrl(input: DraftInput): string {
 // removed (see the interactions route), so it can only be used once.
 export function testDriveDmMessage(
   input: { accounts: DmAccount[]; tenantLink: string },
-  draft: "app" | "web" | "none" = "app",
+  draft: "web" | "none" = "web",
 ): SlackMessage {
   const text = testDriveDmText(input);
   if (draft === "none") {
@@ -279,7 +271,7 @@ export function testDriveDmMessage(
             action_id: OUTLOOK_DRAFT_ACTION,
             style: "primary",
             text: { type: "plain_text", text: "Draft email to customer" },
-            url: draft === "app" ? outlookAppDraftUrl(draftInput) : outlookWebDraftUrl(draftInput),
+            url: outlookWebDraftUrl(draftInput),
           },
         ],
       },
@@ -288,11 +280,10 @@ export function testDriveDmMessage(
 }
 
 export async function sendTestDriveDm(input: TestDriveDm, options: SlackDmOptions = {}): Promise<DmResult> {
-  // If Slack rejects a button, the next version is tried, so the DM with the codes always goes out.
+  // If Slack rejects the button, the DM is sent again without it, so the codes always go out.
   return deliverDm(
     input.slackUserId,
     () => [
-      testDriveDmMessage({ accounts: input.accounts, tenantLink: input.tenantLink }, "app"),
       testDriveDmMessage({ accounts: input.accounts, tenantLink: input.tenantLink }, "web"),
       testDriveDmMessage({ accounts: input.accounts, tenantLink: input.tenantLink }, "none"),
     ],
