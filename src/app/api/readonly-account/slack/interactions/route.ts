@@ -6,7 +6,7 @@ import {
   parseExpiryAction,
 } from "@/lib/readonly-account/expiry";
 import { verifySlackSignature } from "@/lib/readonly-account/slack-signature";
-import { expiryAnswerMessage } from "@/lib/readonly-account/slack-dm";
+import { expiryAnswerMessage, OUTLOOK_DRAFT_ACTION } from "@/lib/readonly-account/slack-dm";
 import { getSafPocStore } from "@/lib/saf-poc/storage";
 
 export const runtime = "nodejs";
@@ -18,6 +18,7 @@ type SlackPayload = {
   type?: string;
   user?: { id?: string };
   actions?: SlackAction[];
+  message?: { text?: string; blocks?: Array<{ type?: string }> };
   response_url?: string;
 };
 
@@ -82,6 +83,25 @@ async function POSTUnscoped(request: Request): Promise<Response> {
     return new Response(null, { status: 200 });
   }
   const action = payload.actions?.[0];
+  if (action?.action_id === OUTLOOK_DRAFT_ACTION) {
+    // The link already opened in the requester's browser. Replace the DM without the button so it
+    // cannot be used twice. The message text and codes are kept exactly as Slack sent them.
+    const original = payload.message;
+    if (original?.text && original.blocks) {
+      await replyToSlack(
+        payload.response_url,
+        {
+          text: original.text,
+          blocks: [
+            ...original.blocks.filter((block) => block.type !== "actions"),
+            { type: "context", elements: [{ type: "mrkdwn", text: "Email draft opened." }] },
+          ],
+        },
+        true,
+      );
+    }
+    return new Response(null, { status: 200 });
+  }
   const parsed = parseExpiryAction(action?.value ?? "");
   const userId = payload.user?.id ?? "";
   if (!parsed || !SLACK_USER_ID.test(userId)) {

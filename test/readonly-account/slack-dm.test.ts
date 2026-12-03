@@ -5,7 +5,8 @@ import {
   declineDmText,
   expiryAnswerMessage,
   expiryPromptMessage,
-  outlookDraftUrl,
+  outlookAppDraftUrl,
+  outlookWebDraftUrl,
   sendDeclineDm,
   sendTestDriveDm,
   slackUserIdFromNotes,
@@ -256,33 +257,85 @@ describe("Test Drive DM text", () => {
 });
 
 describe("Outlook draft button", () => {
-  it("adds a link button that opens an Outlook draft, not a Slack action", () => {
-    const message = testDriveDmMessage({ accounts: [DM.accounts[0]!], tenantLink: DM.tenantLink });
+  const draft = { tenantLink: DM.tenantLink, accounts: ["jade.ortiz@testmail.identitysoon.com"] };
+
+  function button(message: ReturnType<typeof testDriveDmMessage>) {
     const actions = message.blocks?.find((block) => (block as { type?: string }).type === "actions") as {
-      elements: Array<{ action_id: string; url?: string }>;
+      elements: Array<{ action_id: string; style?: string; url?: string }>;
     };
-    assert.equal(actions.elements.length, 1);
-    assert.equal(actions.elements[0]?.action_id, "saf_outlook_draft");
-    assert.match(actions.elements[0]?.url ?? "", /^https:\/\/outlook\.office\.com\/mail\/deeplink\/compose\?/);
+    return actions.elements[0]!;
+  }
+
+  it("adds a green link button that opens a mail draft in the mail app", () => {
+    const element = button(testDriveDmMessage({ accounts: DM.accounts, tenantLink: DM.tenantLink }, "app"));
+    assert.equal(element.action_id, "saf_outlook_draft");
+    assert.equal(element.style, "primary");
+    assert.match(element.url ?? "", /^mailto:\?subject=/);
   });
 
-  it("prefills the subject and body with the tenant link and no recipient, account email, or code", () => {
-    const url = new URL(outlookDraftUrl(DM.tenantLink));
-    const subject = url.searchParams.get("subject") ?? "";
-    const body = url.searchParams.get("body") ?? "";
-    assert.equal(url.searchParams.has("to"), false);
-    assert.equal(subject, "Your SAF Test Drive is ready");
-    assert.match(body, new RegExp(DM.tenantLink.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
-    assert.match(body, /\[customer name\]/);
-    assert.match(body, /\[paste the account email from the Slack message\]/);
-    assert.doesNotMatch(body, /@/);
-    assert.doesNotMatch(body, /\b[a-z]+\.[a-z]+\d{4}\b/);
-    // One-time codes are 6 digits. The draft names the code but never includes one.
-    assert.doesNotMatch(body, /\b\d{6}\b/);
+  it("can fall back to Outlook on the web, or to no button at all", () => {
+    const web = button(testDriveDmMessage({ accounts: DM.accounts, tenantLink: DM.tenantLink }, "web"));
+    assert.match(web.url ?? "", /^https:\/\/outlook\.office\.com\/mail\/deeplink\/compose\?/);
+    assert.equal(testDriveDmMessage({ accounts: DM.accounts, tenantLink: DM.tenantLink }, "none").blocks, undefined);
+  });
+
+  it("prefills tenant link and the dummy account emails, with no recipient or one-time code", () => {
+    for (const url of [new URL(outlookWebDraftUrl(draft)), new URL(outlookAppDraftUrl(draft).replace("mailto:", "https://x.test/"))]) {
+      const body = (url.searchParams.get("body") ?? "").replace(/\r\n/g, "\n");
+      assert.equal(url.searchParams.has("to"), false);
+      assert.equal(url.searchParams.get("subject"), "Your SAF Test Drive is ready");
+      assert.match(body, /Tenant: https:\/\/beta-25503\.identitynow-demo\.com/);
+      assert.match(body, /Account: jade\.ortiz@testmail\.identitysoon\.com/);
+      assert.match(body, /\[customer name\]/);
+      // One-time codes are 6 digits. The draft names the code but never includes one.
+      assert.doesNotMatch(body, /\b\d{6}\b/);
+    }
+  });
+
+  it("lists every account when a request has several", () => {
+    const body = new URL(
+      outlookAppDraftUrl({ tenantLink: DM.tenantLink, accounts: ["a.one@x.test", "b.two@x.test", "c.three@x.test"] }).replace(
+        "mailto:",
+        "https://x.test/",
+      ),
+    ).searchParams.get("body");
+    assert.match(body ?? "", /Account 1: a\.one@x\.test/);
+    assert.match(body ?? "", /Account 3: c\.three@x\.test/);
+    assert.match(body ?? "", /accounts are ready/);
   });
 
   it("stays under Slack's button URL limit", () => {
-    assert.ok(outlookDraftUrl(DM.tenantLink).length < 3000);
+    const three = { tenantLink: DM.tenantLink, accounts: ["a".repeat(60) + "@x.test", "b".repeat(60) + "@x.test", "c".repeat(60) + "@x.test"] };
+    assert.ok(outlookAppDraftUrl(three).length < 3000);
+    assert.ok(outlookWebDraftUrl(three).length < 3000);
+  });
+
+  it("sends the DM with the mail-app button first", async () => {
+    const slack = fakeSlack();
+    const result = await sendTestDriveDm(DM, slack.options);
+    assert.equal(result.status, "sent");
+    const posts = slack.calls.filter((call) => call.method === "chat.postMessage");
+    assert.equal(posts.length, 1);
+    assert.match(JSON.stringify(posts[0]?.body.blocks), /mailto:/);
+  });
+
+  it("falls back to the web link, then to text only, when Slack rejects the blocks", async () => {
+    const rejected = () => Response.json({ ok: false, error: "invalid_blocks" });
+    const slack = fakeSlack({ "chat.postMessage": [rejected(), rejected()] });
+    const result = await sendTestDriveDm(DM, slack.options);
+    assert.equal(result.status, "sent");
+    const posts = slack.calls.filter((call) => call.method === "chat.postMessage");
+    assert.equal(posts.length, 3);
+    assert.match(JSON.stringify(posts[1]?.body.blocks), /outlook\.office\.com/);
+    assert.equal(posts[2]?.body.blocks, undefined);
+    assert.match(String(posts[2]?.body.text), /261856/);
+  });
+
+  it("does not hide other Slack errors behind the fallback", async () => {
+    const slack = fakeSlack({ "chat.postMessage": [Response.json({ ok: false, error: "channel_not_found" })] });
+    const result = await sendTestDriveDm(DM, slack.options);
+    assert.equal(result.status, "slack_rejected");
+    assert.equal(slack.calls.filter((call) => call.method === "chat.postMessage").length, 1);
   });
 });
 

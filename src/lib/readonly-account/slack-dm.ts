@@ -192,27 +192,38 @@ export function expiryPromptMessage(input: {
   };
 }
 
-// Outlook on the web opens a new message with the subject and body filled in. The email has no
-// recipient, and no account email or one-time code. The requester fills in the bracketed parts.
-export const OUTLOOK_COMPOSE_URL = "https://outlook.office.com/mail/deeplink/compose";
+// A draft email for the customer: subject and body filled in, no recipient. It names the dummy
+// test accounts, which are safe to share, and never includes a one-time code. The requester
+// fills in the bracketed parts and the recipient.
+export const OUTLOOK_WEB_COMPOSE_URL = "https://outlook.office.com/mail/deeplink/compose";
 // Slack limits a button URL to 3000 characters.
 const MAX_BUTTON_URL_LENGTH = 3000;
 
-export function customerEmailTemplate(tenantLink: string): { subject: string; body: string } {
+export type DraftInput = { tenantLink: string; accounts: string[] };
+
+export function customerEmailTemplate(input: DraftInput): { subject: string; body: string } {
+  const several = input.accounts.length > 1;
+  const accountLines = several
+    ? input.accounts.map((account, index) => `Account ${index + 1}: ${account}`)
+    : [`Account: ${input.accounts[0] ?? "[account email]"}`];
   return {
     subject: "Your SAF Test Drive is ready",
     body: [
       "Hi [customer name],",
       "",
-      "Your SAF Test Drive account is ready.",
+      several ? "Your SAF Test Drive accounts are ready." : "Your SAF Test Drive account is ready.",
       "",
-      `Tenant: ${tenantLink}`,
-      "Account email: [paste the account email from the Slack message]",
+      `Tenant: ${input.tenantLink}`,
+      ...accountLines,
       "",
       "To sign in:",
       "1. Open the tenant link.",
-      "2. Choose Forgot password, then enter your account email.",
-      "3. Enter the one-time code we sent you separately and set your own password.",
+      several
+        ? "2. Choose Forgot password, then enter the account's email."
+        : "2. Choose Forgot password, then enter your account email.",
+      several
+        ? "3. Enter that account's one-time code, which we send you separately, and set your own password."
+        : "3. Enter the one-time code we send you separately and set your own password.",
       "",
       "The code expires after 60 minutes. If it has expired, ask your SE to send a new one.",
       "",
@@ -222,19 +233,40 @@ export function customerEmailTemplate(tenantLink: string): { subject: string; bo
   };
 }
 
-export function outlookDraftUrl(tenantLink: string): string {
-  const { subject, body } = customerEmailTemplate(tenantLink);
-  const url = `${OUTLOOK_COMPOSE_URL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+function checkedButtonUrl(url: string): string {
   if (url.length > MAX_BUTTON_URL_LENGTH) {
     throw new Error("The Outlook draft link is too long for a Slack button.");
   }
   return url;
 }
 
-// The requester's DM. The button opens an Outlook draft in the browser. Clicking it sends
-// nothing to AgentForge beyond Slack's own interaction event.
-export function testDriveDmMessage(input: { accounts: DmAccount[]; tenantLink: string }): SlackMessage {
+// Opens the computer's default mail app (the Outlook app on Mac or Windows when it is the default).
+export function outlookAppDraftUrl(input: DraftInput): string {
+  const { subject, body } = customerEmailTemplate(input);
+  // mailto bodies use CRLF line breaks.
+  const encodedBody = encodeURIComponent(body).replace(/%0A/g, "%0D%0A");
+  return checkedButtonUrl(`mailto:?subject=${encodeURIComponent(subject)}&body=${encodedBody}`);
+}
+
+// Opens Outlook on the web in the browser.
+export function outlookWebDraftUrl(input: DraftInput): string {
+  const { subject, body } = customerEmailTemplate(input);
+  return checkedButtonUrl(
+    `${OUTLOOK_WEB_COMPOSE_URL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`,
+  );
+}
+
+// The requester's DM. The button opens a customer email draft. After the click, the button is
+// removed (see the interactions route), so it can only be used once.
+export function testDriveDmMessage(
+  input: { accounts: DmAccount[]; tenantLink: string },
+  draft: "app" | "web" | "none" = "app",
+): SlackMessage {
   const text = testDriveDmText(input);
+  if (draft === "none") {
+    return { text };
+  }
+  const draftInput = { tenantLink: input.tenantLink, accounts: input.accounts.map((entry) => entry.account) };
   return {
     text,
     blocks: [
@@ -245,8 +277,9 @@ export function testDriveDmMessage(input: { accounts: DmAccount[]; tenantLink: s
           {
             type: "button",
             action_id: OUTLOOK_DRAFT_ACTION,
+            style: "primary",
             text: { type: "plain_text", text: "Draft email to customer" },
-            url: outlookDraftUrl(input.tenantLink),
+            url: draft === "app" ? outlookAppDraftUrl(draftInput) : outlookWebDraftUrl(draftInput),
           },
         ],
       },
@@ -255,9 +288,14 @@ export function testDriveDmMessage(input: { accounts: DmAccount[]; tenantLink: s
 }
 
 export async function sendTestDriveDm(input: TestDriveDm, options: SlackDmOptions = {}): Promise<DmResult> {
+  // If Slack rejects a button, the next version is tried, so the DM with the codes always goes out.
   return deliverDm(
     input.slackUserId,
-    () => testDriveDmMessage({ accounts: input.accounts, tenantLink: input.tenantLink }),
+    () => [
+      testDriveDmMessage({ accounts: input.accounts, tenantLink: input.tenantLink }, "app"),
+      testDriveDmMessage({ accounts: input.accounts, tenantLink: input.tenantLink }, "web"),
+      testDriveDmMessage({ accounts: input.accounts, tenantLink: input.tenantLink }, "none"),
+    ],
     options,
   );
 }
@@ -266,19 +304,21 @@ export async function sendDeclineDm(
   input: { slackUserId: string; reason: string },
   options: SlackDmOptions = {},
 ): Promise<DmResult> {
-  return deliverDm(input.slackUserId, () => ({ text: declineDmText(input) }), options);
+  return deliverDm(input.slackUserId, () => [{ text: declineDmText(input) }], options);
 }
 
 export async function sendExpiryPromptDm(
   input: { slackUserId: string; taskGid: string; accounts: string[] },
   options: SlackDmOptions = {},
 ): Promise<DmResult> {
-  return deliverDm(input.slackUserId, () => expiryPromptMessage(input), options);
+  return deliverDm(input.slackUserId, () => [expiryPromptMessage(input)], options);
 }
 
+// Posts the first message. When Slack rejects its blocks (for example a button link it does not
+// accept), the next, simpler message is tried.
 async function deliverDm(
   rawSlackUserId: string,
-  buildMessage: () => SlackMessage,
+  buildMessages: () => SlackMessage[],
   options: SlackDmOptions,
 ): Promise<DmResult> {
   const token = (options.token ?? process.env.SLACK_BOT_TOKEN ?? "").trim();
@@ -300,19 +340,26 @@ async function deliverDm(
   if (!channel) {
     return { status: "slack_rejected", detail: "Slack did not open a direct message with the requester." };
   }
-  const message = buildMessage();
-  const posted = await callWithRetry(
-    token,
-    "chat.postMessage",
-    {
-      channel,
-      text: message.text,
-      ...(message.blocks ? { blocks: message.blocks } : {}),
-      unfurl_links: false,
-      unfurl_media: false,
-    },
-    options,
-  );
+  const messages = buildMessages();
+  let posted: SlackReply = { ok: false, error: "no_message" };
+  for (const [index, message] of messages.entries()) {
+    posted = await callWithRetry(
+      token,
+      "chat.postMessage",
+      {
+        channel,
+        text: message.text,
+        ...(message.blocks ? { blocks: message.blocks } : {}),
+        unfurl_links: false,
+        unfurl_media: false,
+      },
+      options,
+    );
+    const blocksRejected = !posted.ok && (posted.error ?? "").startsWith("invalid_blocks");
+    if (posted.ok || !blocksRejected || index === messages.length - 1) {
+      break;
+    }
+  }
   if (!posted.ok) {
     return failure(posted, "chat.postMessage");
   }
