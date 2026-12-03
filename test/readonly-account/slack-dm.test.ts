@@ -256,7 +256,7 @@ describe("Test Drive DM text", () => {
 });
 
 describe("Outlook draft button", () => {
-  const draft = { tenantLink: DM.tenantLink, accounts: ["jade.ortiz@testmail.identitysoon.com"] };
+  const draft = { tenantLink: DM.tenantLink, accounts: DM.accounts };
 
   function button(message: ReturnType<typeof testDriveDmMessage>) {
     const actions = message.blocks?.find((block) => (block as { type?: string }).type === "actions") as {
@@ -276,32 +276,43 @@ describe("Outlook draft button", () => {
     assert.equal(testDriveDmMessage({ accounts: DM.accounts, tenantLink: DM.tenantLink }, "none").blocks, undefined);
   });
 
-  it("prefills tenant link and the dummy account emails, with no recipient or one-time code", () => {
+  it("prefills the tenant link, account email and one-time code, with no recipient", () => {
     const url = new URL(outlookWebDraftUrl(draft));
     const body = (url.searchParams.get("body") ?? "").replace(/\r\n/g, "\n");
     assert.equal(url.searchParams.has("to"), false);
     assert.equal(url.searchParams.get("subject"), "Your SAF Test Drive is ready");
     assert.match(body, /Tenant: https:\/\/beta-25503\.identitynow-demo\.com/);
     assert.match(body, /Account: jade\.ortiz@testmail\.identitysoon\.com/);
+    assert.match(body, /One-time code: 261856 \(valid for 60 minutes\)/);
     assert.match(body, /\[customer name\]/);
-    // One-time codes are 6 digits. The draft names the code but never includes one.
-    assert.doesNotMatch(body, /\b\d{6}\b/);
+    assert.match(body, /Do not share these codes/);
   });
 
-  it("lists every account when a request has several", () => {
+  it("lists every account with its own code when a request has several", () => {
     const url = new URL(
-      outlookWebDraftUrl({ tenantLink: DM.tenantLink, accounts: ["a.one@x.test", "b.two@x.test", "c.three@x.test"] }),
+      outlookWebDraftUrl({
+        tenantLink: DM.tenantLink,
+        accounts: [
+          { account: "a.one@x.test", code: "111111" },
+          { account: "b.two@x.test", code: "222222" },
+          { account: "c.three@x.test", code: "333333" },
+        ],
+      }),
     );
     const body = url.searchParams.get("body") ?? "";
-    assert.match(body, /Account 1: a\.one@x\.test/);
-    assert.match(body, /Account 3: c\.three@x\.test/);
+    assert.match(body, /Account 1: a\.one@x\.test, one-time code: 111111/);
+    assert.match(body, /Account 3: c\.three@x\.test, one-time code: 333333/);
     assert.match(body, /accounts are ready/);
   });
 
-  it("stays under Slack's button URL limit", () => {
+  it("stays under Slack's button URL limit with three accounts", () => {
     const three = {
       tenantLink: DM.tenantLink,
-      accounts: ["a".repeat(60) + "@x.test", "b".repeat(60) + "@x.test", "c".repeat(60) + "@x.test"],
+      accounts: [
+        { account: "a".repeat(60) + "@x.test", code: "111111" },
+        { account: "b".repeat(60) + "@x.test", code: "222222" },
+        { account: "c".repeat(60) + "@x.test", code: "333333" },
+      ],
     };
     assert.ok(outlookWebDraftUrl(three).length < 3000);
   });

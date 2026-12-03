@@ -192,20 +192,25 @@ export function expiryPromptMessage(input: {
   };
 }
 
-// A draft email for the customer: subject and body filled in, no recipient. It names the dummy
-// test accounts, which are safe to share, and never includes a one-time code. The requester
-// fills in the bracketed parts and the recipient.
+// A draft email for the customer: subject, tenant link, account emails and one-time codes, with no
+// recipient. The codes are single-use reset codes for dummy test accounts, valid for 60 minutes.
+// The requester reviews the draft and sends it themselves.
 export const OUTLOOK_WEB_COMPOSE_URL = "https://outlook.office.com/mail/deeplink/compose";
 // Slack limits a button URL to 3000 characters.
 const MAX_BUTTON_URL_LENGTH = 3000;
 
-export type DraftInput = { tenantLink: string; accounts: string[] };
+export type DraftInput = { tenantLink: string; accounts: DmAccount[] };
 
 export function customerEmailTemplate(input: DraftInput): { subject: string; body: string } {
   const several = input.accounts.length > 1;
   const accountLines = several
-    ? input.accounts.map((account, index) => `Account ${index + 1}: ${account}`)
-    : [`Account: ${input.accounts[0] ?? "[account email]"}`];
+    ? input.accounts.map(
+        (entry, index) =>
+          `Account ${index + 1}: ${entry.account}, one-time code: ${entry.code} (valid for 60 minutes)`,
+      )
+    : input.accounts.map(
+        (entry) => `Account: ${entry.account}\nOne-time code: ${entry.code} (valid for 60 minutes)`,
+      );
   return {
     subject: "Your SAF Test Drive is ready",
     body: [
@@ -219,13 +224,13 @@ export function customerEmailTemplate(input: DraftInput): { subject: string; bod
       "To sign in:",
       "1. Open the tenant link.",
       several
-        ? "2. Choose Forgot password, then enter the account's email."
+        ? "2. For each account, choose Forgot password, then enter that account's email."
         : "2. Choose Forgot password, then enter your account email.",
       several
-        ? "3. Enter that account's one-time code, which we send you separately, and set your own password."
-        : "3. Enter the one-time code we send you separately and set your own password.",
+        ? "3. Enter that account's one-time code and set your own password."
+        : "3. Enter the one-time code above and set your own password.",
       "",
-      "The code expires after 60 minutes. If it has expired, ask your SE to send a new one.",
+      "Do not share these codes. The code expires after 60 minutes. If it has expired, ask your SE to send a new one.",
       "",
       "Thanks,",
       "[your name]",
@@ -258,7 +263,7 @@ export function testDriveDmMessage(
   if (draft === "none") {
     return { text };
   }
-  const draftInput = { tenantLink: input.tenantLink, accounts: input.accounts.map((entry) => entry.account) };
+  const draftInput = { tenantLink: input.tenantLink, accounts: input.accounts };
   return {
     text,
     blocks: [
