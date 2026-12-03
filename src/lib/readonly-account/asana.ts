@@ -491,18 +491,26 @@ async function advanceJob(
     }
   }
   // Every account must be active before any code is issued, so the DM lists them all at once.
+  // Each pass moves every unfinished account forward, so three accounts take about as long as one.
   const slots = allSlots(job);
+  let waitingDetail = "";
   for (const slot of slots) {
     if (slot.activated) {
       continue;
     }
     const result = await activateSlot(options.client, slot);
-    job.detail = result.detail;
-    if (!result.done) {
-      persistJob(store, job);
-      return job;
+    if (result.done) {
+      slot.activated = true;
+    } else if (!waitingDetail) {
+      waitingDetail = result.detail;
     }
-    slot.activated = true;
+    job.detail = result.detail;
+  }
+  if (waitingDetail) {
+    const ready = slots.filter((slot) => slot.activated).length;
+    job.detail = slots.length > 1 ? `${ready} of ${slots.length} accounts ready. ${waitingDetail}` : waitingDetail;
+    persistJob(store, job);
+    return job;
   }
   for (const slot of slots) {
     if (slot.resetCode) {
@@ -1142,19 +1150,30 @@ async function recoverJob(
   const fields = await projectCustomFields(projectGid, token, fetchImpl);
   const accountField = fieldByName(fields, options.desk.accountField);
   const value = (task.custom_fields ?? []).find((field) => field.gid === accountField?.gid);
-  // A request with several accounts stores them comma-joined. Recovery restores the first one.
-  const email = (value?.text_value || value?.display_value || "").split(",")[0]?.trim() ?? "";
-  if (!EMAIL.test(email)) {
-    return null;
+  // A request with several accounts stores them comma-joined. Recovery restores each one.
+  const emails = [
+    ...new Set(
+      (value?.text_value || value?.display_value || "")
+        .split(/[\s,;]+/)
+        .map((entry) => entry.trim().toLowerCase())
+        .filter((entry) => EMAIL.test(entry)),
+    ),
+  ].slice(0, MAX_ACCOUNTS_PER_REQUEST);
+  const found: CreateResult[] = [];
+  for (const email of emails) {
+    const account = await findTestAccountByEmail(options.client, email);
+    if (account) {
+      found.push(account);
+    }
   }
-  const found = await findTestAccountByEmail(options.client, email);
-  if (!found) {
+  const [first, ...others] = found;
+  if (!first) {
     return null;
   }
   return {
     asanaTaskGid: taskGid,
-    user: found.user,
-    refs: found.refs,
+    user: first.user,
+    refs: first.refs,
     sailPointTaskId: null,
     processed: false,
     inviteSent: false,
@@ -1163,6 +1182,7 @@ async function recoverJob(
     commented: false,
     detail: "Account already exists for this Asana task.",
     createdAt: new Date().toISOString(),
+    ...(others.length > 0 ? { companions: others.map(slotFrom) } : {}),
   };
 }
 

@@ -1036,6 +1036,87 @@ REASON: Tenant unavailable.
     assert.equal(status?.email, email);
   });
 
+  it("recovers every account of a multi-account task when this server has no job", async () => {
+    const first = "happy.panda2222@testmail.identitysoon.com";
+    const second = "brave.otter3333@testmail.identitysoon.com";
+    const { accounts, routes } = rememberedAccounts();
+    for (const [index, email] of [first, second].entries()) {
+      accounts.push({
+        id: `acct-${index + 1}`,
+        nativeIdentity: email,
+        identityId: `ident-${index + 1}`,
+        attributes: { "e-mail": email, givenName: "Test", familyName: "Drive" },
+      });
+    }
+    const secondIdentity = {
+      "GET /identities/v1/ident-2": () => ({
+        id: "ident-2",
+        alias: "brave.otter3333",
+        lifecycleState: { stateName: "active" },
+      }),
+      'GET /accounts/v1?filters=identityId eq "ident-2" and sourceId eq "src-idn"': () => [
+        { id: "idn-2", disabled: false },
+      ],
+      "GET /auth-users/v1/ident-2": () => ({ id: "ident-2", capabilities: ["idn:saf-read-only-admin"] }),
+    };
+    const { client } = fakeTenant({ ...READY_ROUTES, ...secondIdentity, ...routes });
+    const store = memoryStore();
+    const status = await resumeAsanaTask(TASK_GID, {
+      token: "asana-token",
+      client,
+      store,
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch([], {
+        taskType: "Evaluation",
+        accountEmail: `${first}, ${second}`,
+      }) as typeof fetch,
+    });
+    assert.equal(status?.done, true);
+    const job = store.load()[0];
+    assert.equal(job?.user.email, first);
+    assert.deepEqual(job?.companions?.map((slot) => slot.user.email), [second]);
+    assert.equal(job?.companions?.[0]?.activated, true);
+  });
+
+  it("moves every account forward on each pass and says how many are ready", async () => {
+    const first = "happy.panda2222@testmail.identitysoon.com";
+    const second = "brave.otter3333@testmail.identitysoon.com";
+    const { accounts, routes } = rememberedAccounts();
+    accounts.push({
+      id: "acct-1",
+      nativeIdentity: first,
+      identityId: "ident-1",
+      attributes: { "e-mail": first, givenName: "Test", familyName: "Drive" },
+    });
+    // The second identity has not been created yet.
+    accounts.push({
+      id: "acct-2",
+      nativeIdentity: second,
+      identityId: null,
+      attributes: { "e-mail": second, givenName: "Test", familyName: "Drive" },
+    });
+    const { client } = fakeTenant({ ...READY_ROUTES, ...routes });
+    const store = memoryStore();
+    const status = await resumeAsanaTask(TASK_GID, {
+      token: "asana-token",
+      client,
+      store,
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch([], {
+        taskType: "Evaluation",
+        accountEmail: `${first}, ${second}`,
+      }) as typeof fetch,
+    });
+    assert.equal(status?.done, false);
+    assert.match(status?.detail ?? "", /1 of 2 accounts ready\./);
+    const job = store.load()[0];
+    assert.equal(job?.activated, true);
+    assert.equal(job?.companions?.[0]?.activated, undefined);
+    assert.equal(job?.resetCode, undefined);
+  });
+
   it("chooses the status field that contains New request, Evaluation, and Approved", () => {
     const fields = FIELD_SETTINGS.map((setting) => setting.custom_field) as AsanaCustomField[];
     assert.equal(statusField(fields, testDesk())?.gid, "field-status");
