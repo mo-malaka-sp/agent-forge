@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   declineDmText,
+  expiryAnswerMessage,
   expiryPromptMessage,
   sendDeclineDm,
   sendTestDriveDm,
@@ -270,5 +271,17 @@ describe("Expiry prompt", () => {
       ],
     );
     assert.match(message.text, /reached 10 business days/);
+  });
+
+  it("replaces an answered prompt with the outcome and no buttons", () => {
+    const message = expiryAnswerMessage({
+      slackUserId: "U0AUACHKTDF",
+      accounts: ["a.one@testmail.identitysoon.com"],
+      message: "Extended for 10 business days, until 2026-12-29. We will ask again when it expires.",
+    });
+    const types = (message.blocks ?? []).map((block) => (block as { type?: string }).type);
+    assert.deepEqual(types, ["section", "context"]);
+    assert.equal(JSON.stringify(message.blocks).includes("actions"), false);
+    assert.match(message.text, /Extended for 10 business days/);
   });
 });

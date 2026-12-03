@@ -125,6 +125,32 @@ export function declineDmText(input: { slackUserId: string; reason: string }): s
 
 // Asks the requester whether to keep the Test Drive accounts after 10 business days.
 // The buttons carry the Asana task id. Only the requester's click is accepted (see expiry.ts).
+// Replaces the prompt once the requester answers. The buttons are gone, so a second click is
+// not possible. The next prompt, if the accounts are extended, is a new message.
+export function expiryAnswerMessage(input: {
+  slackUserId: string;
+  accounts: string[];
+  message: string;
+}): SlackMessage {
+  const list = input.accounts.map((account) => `\`${account}\``).join(", ");
+  return {
+    text: input.message,
+    blocks: [
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text: `Hi <@${input.slackUserId}>,\nYour SAF Test Drive account${input.accounts.length > 1 ? "s" : ""} ${list}.`,
+        },
+      },
+      {
+        type: "context",
+        elements: [{ type: "mrkdwn", text: input.message }],
+      },
+    ],
+  };
+}
+
 export function expiryPromptMessage(input: {
   slackUserId: string;
   taskGid: string;

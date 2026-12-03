@@ -6,6 +6,7 @@ import {
   parseExpiryAction,
 } from "@/lib/readonly-account/expiry";
 import { verifySlackSignature } from "@/lib/readonly-account/slack-signature";
+import { expiryAnswerMessage } from "@/lib/readonly-account/slack-dm";
 import { getSafPocStore } from "@/lib/saf-poc/storage";
 
 export const runtime = "nodejs";
@@ -34,7 +35,11 @@ function parsePayload(body: string): SlackPayload | null {
   }
 }
 
-async function replyToSlack(responseUrl: string | undefined, text: string) {
+async function replyToSlack(
+  responseUrl: string | undefined,
+  message: { text: string; blocks?: unknown[] },
+  replace: boolean,
+) {
   if (!responseUrl || !responseUrl.startsWith("https://hooks.slack.com/")) {
     return;
   }
@@ -42,7 +47,12 @@ async function replyToSlack(responseUrl: string | undefined, text: string) {
     await fetch(responseUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ response_type: "ephemeral", replace_original: false, text }),
+      body: JSON.stringify({
+        response_type: "ephemeral",
+        replace_original: replace,
+        text: message.text,
+        ...(message.blocks ? { blocks: message.blocks } : {}),
+      }),
       signal: AbortSignal.timeout(8000),
     });
   } catch (error) {
@@ -85,7 +95,24 @@ async function POSTUnscoped(request: Request): Promise<Response> {
         deprovision: (identityId) => deprovisionTestDriveIdentity(sailPointClientForDesk(), identityId),
       },
     );
-    await replyToSlack(payload.response_url, result.message);
+    // A completed answer replaces the prompt, so the buttons are gone and cannot be clicked again.
+    // A failed answer leaves the buttons in place so the requester can retry.
+    if (result.ok) {
+      const record = await getSafPocStore().get<{ accounts: Array<{ account: string }> }>(
+        `READONLY_EXPIRY#${parsed.taskGid}`,
+      );
+      await replyToSlack(
+        payload.response_url,
+        expiryAnswerMessage({
+          slackUserId: userId,
+          accounts: record?.accounts.map((entry) => entry.account) ?? [],
+          message: result.message,
+        }),
+        true,
+      );
+    } else {
+      await replyToSlack(payload.response_url, { text: result.message }, false);
+    }
   } catch (error) {
     console.error(
       JSON.stringify({
@@ -95,7 +122,7 @@ async function POSTUnscoped(request: Request): Promise<Response> {
         error: error instanceof Error ? error.message : "unknown_error",
       }),
     );
-    await replyToSlack(payload.response_url, "Something went wrong. Try the button again.");
+    await replyToSlack(payload.response_url, { text: "Something went wrong. Try the button again." }, false);
   }
   return new Response(null, { status: 200 });
 }
