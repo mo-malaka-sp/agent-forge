@@ -24,6 +24,21 @@ const REQUESTER = "U0AUACHKTDF";
 
 const sent = async () => ({ status: "sent" as const, detail: "sent", sentAt: CREATED });
 
+// DynamoDB refuses undefined values anywhere in a record. The file store silently drops them,
+// which hid a bug once, so this store fails the same way DynamoDB does.
+function rejectUndefined(value: unknown, path = "value"): void {
+  if (value === undefined) {
+    throw new Error(`${path} is undefined. DynamoDB rejects undefined values.`);
+  }
+  if (Array.isArray(value)) {
+    value.forEach((item, index) => rejectUndefined(item, `${path}[${index}]`));
+  } else if (value && typeof value === "object") {
+    for (const [key, item] of Object.entries(value)) {
+      rejectUndefined(item, `${path}.${key}`);
+    }
+  }
+}
+
 function memorySafStore(): SafPocStore & { rows: Map<string, unknown> } {
   const rows = new Map<string, unknown>();
   return {
@@ -32,12 +47,14 @@ function memorySafStore(): SafPocStore & { rows: Map<string, unknown> } {
       return (rows.get(key) as T | undefined) ?? null;
     },
     async put<T>(key: string, value: T) {
+      rejectUndefined(value);
       rows.set(key, value);
     },
     async create<T>(key: string, value: T) {
       if (rows.has(key)) {
         return false;
       }
+      rejectUndefined(value);
       rows.set(key, value);
       return true;
     },

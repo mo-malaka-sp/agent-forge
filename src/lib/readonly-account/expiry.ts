@@ -213,9 +213,11 @@ export async function decideTestDriveExpiry(
   }
   if (input.action === "extend") {
     const expiresAt = nextExpiry(now).toISOString();
+    // Leave promptedAt out rather than set it to undefined: DynamoDB rejects undefined values.
+    const { promptedAt: _prompted, ...rest } = record;
+    void _prompted;
     await store.put<ExpiryRecord>(key, {
-      ...record,
-      promptedAt: undefined,
+      ...rest,
       accounts: record.accounts.map((entry) => ({ ...entry, expiresAt })),
     });
     return {
