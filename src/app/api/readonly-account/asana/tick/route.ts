@@ -1,5 +1,5 @@
 import { withFeatureTenant } from "@/lib/isc/feature-tenant";
-import { tickAsanaAccounts } from "@/lib/readonly-account/asana";
+import { finishPendingAsanaAccounts } from "@/lib/readonly-account/asana";
 import { workerAuthorized } from "@/lib/saf-poc/agent-condition";
 import { safError, safJson } from "@/lib/saf-poc/http";
 
@@ -10,7 +10,9 @@ async function POSTUnscoped(request: Request) {
     return safJson({ error: "Unauthorized." }, 401);
   }
   try {
-    return safJson({ jobs: await tickAsanaAccounts() });
+    // The same full pass the desk page runs: finish tracked jobs, pick up tasks in Evaluation
+    // that have no saved job, then advance everything. No browser needs to be open.
+    return safJson({ jobs: await finishPendingAsanaAccounts() });
   } catch (error) {
     return safError(error);
   }

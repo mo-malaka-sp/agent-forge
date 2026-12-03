@@ -101,6 +101,28 @@ Resources:
       InvocationEndpoint: !Sub "${WorkerCallbackUrl}/api/saf-poc/agent-condition/tick"
       InvocationRateLimitPerSecond: 1
 
+  # Test Drive account activation. Moves unfinished accounts forward every minute, so a job
+  # keeps progressing when nobody has the back desk page open.
+  ReadonlyTickDestination:
+    Type: AWS::Events::ApiDestination
+    Condition: ConfigureWorker
+    Properties:
+      ConnectionArn: !GetAtt WorkerConnection.Arn
+      HttpMethod: POST
+      InvocationEndpoint: !Sub "${WorkerCallbackUrl}/api/readonly-account/asana/tick"
+      InvocationRateLimitPerSecond: 1
+
+  # Test Drive 10-business-day expiry prompt. Runs once a day; the route repeats the prompt
+  # each day until the requester answers.
+  ReadonlyExpirySweepDestination:
+    Type: AWS::Events::ApiDestination
+    Condition: ConfigureWorker
+    Properties:
+      ConnectionArn: !GetAtt WorkerConnection.Arn
+      HttpMethod: POST
+      InvocationEndpoint: !Sub "${WorkerCallbackUrl}/api/readonly-account/expiry/sweep"
+      InvocationRateLimitPerSecond: 1
+
   WorkerInvokeRole:
     Type: AWS::IAM::Role
     Condition: ConfigureWorker
@@ -119,7 +141,10 @@ Resources:
             Statement:
               - Effect: Allow
                 Action: events:InvokeApiDestination
-                Resource: !GetAtt WorkerDestination.Arn
+                Resource:
+                  - !GetAtt WorkerDestination.Arn
+                  - !GetAtt ReadonlyTickDestination.Arn
+                  - !GetAtt ReadonlyExpirySweepDestination.Arn
 
   WorkerSchedule:
     Type: AWS::Events::Rule
@@ -130,6 +155,31 @@ Resources:
       Targets:
         - Id: AgentForgeConditionWorker
           Arn: !GetAtt WorkerDestination.Arn
+          RoleArn: !GetAtt WorkerInvokeRole.Arn
+          Input: "{}"
+
+  ReadonlyTickSchedule:
+    Type: AWS::Events::Rule
+    Condition: ConfigureWorker
+    Properties:
+      ScheduleExpression: rate(1 minute)
+      State: ENABLED
+      Targets:
+        - Id: ReadonlyAccountTick
+          Arn: !GetAtt ReadonlyTickDestination.Arn
+          RoleArn: !GetAtt WorkerInvokeRole.Arn
+          Input: "{}"
+
+  ReadonlyExpirySweepSchedule:
+    Type: AWS::Events::Rule
+    Condition: ConfigureWorker
+    Properties:
+      # 09:00 UTC daily (01:00 PST). Business-day counting uses UTC dates.
+      ScheduleExpression: cron(0 9 * * ? *)
+      State: ENABLED
+      Targets:
+        - Id: ReadonlyExpirySweep
+          Arn: !GetAtt ReadonlyExpirySweepDestination.Arn
           RoleArn: !GetAtt WorkerInvokeRole.Arn
           Input: "{}"
 

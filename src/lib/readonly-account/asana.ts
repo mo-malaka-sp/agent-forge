@@ -156,9 +156,11 @@ export type LeadSe = {
   email: string;
 };
 
+// Jobs are read and written one at a time, so two servers never overwrite each other's jobs.
 type JobStore = {
-  load(): AsanaAccountJob[];
-  save(jobs: AsanaAccountJob[]): void;
+  load(): Promise<AsanaAccountJob[]>;
+  put(job: AsanaAccountJob): Promise<void>;
+  remove(taskGid: string): Promise<void>;
 };
 
 export function asanaTaskGid(value: string): string {
@@ -182,20 +184,62 @@ export function leadSeFromAsanaTask(task: AsanaTask): LeadSe {
   };
 }
 
+const JOB_PREFIX = "READONLY_JOB#";
+
+// Local runs keep the jobs in one file.
 export function fileJobStore(filePath = defaultJobPath()): JobStore {
+  const readAll = (): AsanaAccountJob[] => {
+    if (!fs.existsSync(filePath)) {
+      return [];
+    }
+    const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { jobs?: AsanaAccountJob[] };
+    return Array.isArray(parsed.jobs) ? parsed.jobs : [];
+  };
+  const writeAll = (jobs: AsanaAccountJob[]) => {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, JSON.stringify({ jobs }, null, 2));
+  };
   return {
-    load() {
-      if (!fs.existsSync(filePath)) {
-        return [];
-      }
-      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as { jobs?: AsanaAccountJob[] };
-      return Array.isArray(parsed.jobs) ? parsed.jobs : [];
+    async load() {
+      return readAll();
     },
-    save(jobs) {
-      fs.mkdirSync(path.dirname(filePath), { recursive: true });
-      fs.writeFileSync(filePath, JSON.stringify({ jobs }, null, 2));
+    async put(job) {
+      const jobs = readAll();
+      const index = jobs.findIndex((item) => item.asanaTaskGid === job.asanaTaskGid);
+      if (index >= 0) {
+        jobs[index] = job;
+      } else {
+        jobs.push(job);
+      }
+      writeAll(jobs);
+    },
+    async remove(taskGid) {
+      writeAll(readAll().filter((job) => job.asanaTaskGid !== taskGid));
     },
   };
+}
+
+// Deployed servers keep each job as its own item in the shared table. Any server can then
+// move a job forward, including a scheduled tick that runs on a different instance.
+export function sharedJobStore(store: SafPocStore): JobStore {
+  return {
+    async load() {
+      const documents = await store.list<AsanaAccountJob>(JOB_PREFIX);
+      return documents
+        .map((document) => document.value)
+        .filter((job): job is AsanaAccountJob => Boolean(job));
+    },
+    async put(job) {
+      await store.put(`${JOB_PREFIX}${job.asanaTaskGid}`, job);
+    },
+    async remove(taskGid) {
+      await store.delete(`${JOB_PREFIX}${taskGid}`);
+    },
+  };
+}
+
+export function defaultJobStore(): JobStore {
+  return process.env.SAF_POC_TABLE_NAME?.trim() ? sharedJobStore(getSafPocStore()) : fileJobStore();
 }
 
 // A missing or incomplete desk is a gap in the saved configuration, not a problem
@@ -232,15 +276,8 @@ async function withTaskLock<T>(taskGid: string, run: () => Promise<T>): Promise<
   }
 }
 
-function persistJob(store: JobStore, job: AsanaAccountJob) {
-  const jobs = store.load();
-  const index = jobs.findIndex((item) => item.asanaTaskGid === job.asanaTaskGid);
-  if (index >= 0) {
-    jobs[index] = job;
-  } else {
-    jobs.push(job);
-  }
-  store.save(jobs);
+async function persistJob(store: JobStore, job: AsanaAccountJob) {
+  await store.put(job);
 }
 
 export async function acceptAsanaTask(
@@ -252,16 +289,16 @@ export async function acceptAsanaTask(
 }
 
 async function acceptLocked(gid: string, options: AsanaCallOptions): Promise<AsanaAccountStatus> {
-  const store = options.store ?? fileJobStore();
+  const store = options.store ?? defaultJobStore();
   const desk = options.desk ?? await loadAsanaDesk();
   const client = options.client ?? sailPointClientForDesk();
   const gap = deskGap(desk);
   if (gap) {
     return notReady(gid, gap);
   }
-  const existing = store.load().find((job) => job.asanaTaskGid === gid);
+  const existing = (await store.load()).find((job) => job.asanaTaskGid === gid);
   if (existing?.failed) {
-    store.save(store.load().filter((job) => job.asanaTaskGid !== gid));
+    await store.remove(gid);
   } else if (existing) {
     return statusOf(await advanceJob(existing, store, { ...options, client, desk }));
   }
@@ -294,12 +331,12 @@ async function acceptLocked(gid: string, options: AsanaCallOptions): Promise<Asa
     createdAt: new Date().toISOString(),
     ...(companions.length > 0 ? { companions } : {}),
   };
-  persistJob(store, job);
+  await persistJob(store, job);
   try {
     await writeAccountField(job, { ...options, desk });
   } catch (error) {
     job.detail = error instanceof Error ? error.message : "Asana did not save the account.";
-    persistJob(store, job);
+    await persistJob(store, job);
   }
   await setTaskStatus(gid, desk.workingStatus, { ...options, desk });
   return statusOf(await advanceJob(job, store, { ...options, client, desk }));
@@ -314,21 +351,21 @@ export async function resumeAsanaTask(
 }
 
 async function resumeLocked(gid: string, options: AsanaCallOptions): Promise<AsanaAccountStatus | null> {
-  const store = options.store ?? fileJobStore();
+  const store = options.store ?? defaultJobStore();
   const desk = options.desk ?? await loadAsanaDesk();
   const gap = deskGap(desk);
   if (gap) {
     return notReady(gid, gap);
   }
   const client = options.client ?? sailPointClientForDesk();
-  let job = store.load().find((item) => item.asanaTaskGid === gid);
+  let job = (await store.load()).find((item) => item.asanaTaskGid === gid);
   if (!job) {
     const recovered = await recoverJob(gid, { ...options, client, desk });
     if (!recovered) {
       return null;
     }
     job = recovered;
-    persistJob(store, job);
+    await persistJob(store, job);
   }
   if (job.commented) {
     return statusOf(job);
@@ -366,7 +403,7 @@ async function discoverAccounts(
 export async function finishPendingAsanaAccounts(
   options: AsanaCallOptions = {},
 ): Promise<AsanaAccountStatus[]> {
-  const store = options.store ?? fileJobStore();
+  const store = options.store ?? defaultJobStore();
   const desk = options.desk ?? await loadAsanaDesk();
   if (deskGap(desk)) {
     return [];
@@ -374,15 +411,15 @@ export async function finishPendingAsanaAccounts(
   const client = options.client ?? sailPointClientForDesk();
   const discovered = await discoverAccounts(client, options.discoveryIntervalMs ?? DISCOVERY_INTERVAL_MS);
   for (const account of discovered) {
-    if (store.load().some((job) => job.asanaTaskGid === account.taskGid)) {
+    if ((await store.load()).some((job) => job.asanaTaskGid === account.taskGid)) {
       continue;
     }
     const sent = await invitationAlreadySent(account.taskGid, options.token, options.fetchImpl);
     await withTaskLock(account.taskGid, async () => {
-      if (store.load().some((job) => job.asanaTaskGid === account.taskGid)) {
+      if ((await store.load()).some((job) => job.asanaTaskGid === account.taskGid)) {
         return;
       }
-      persistJob(store, {
+      await persistJob(store, {
         asanaTaskGid: account.taskGid,
         user: account.user,
         refs: account.refs,
@@ -434,21 +471,28 @@ async function resumeWorkingTasks(
   }
 }
 
+const TICK_BATCH_SIZE = 5;
+
 export async function tickAsanaAccounts(
   options: AsanaCallOptions = {},
 ): Promise<AsanaAccountStatus[]> {
-  const store = options.store ?? fileJobStore();
+  const store = options.store ?? defaultJobStore();
   const desk = options.desk ?? await loadAsanaDesk();
   if (deskGap(desk)) {
     return [];
   }
   const client = options.client ?? sailPointClientForDesk();
-  const pending = store.load().filter((job) => !job.commented).slice(0, 5);
+  // Jobs with the fewest attempts go first, so a few jobs that are stuck cannot push the
+  // others out of each run.
+  const pending = (await store.load())
+    .filter((job) => !job.commented)
+    .sort((left, right) => left.attempt - right.attempt)
+    .slice(0, TICK_BATCH_SIZE);
   const statuses: AsanaAccountStatus[] = [];
   for (const queued of pending) {
     const gid = queued.asanaTaskGid;
     const status = await withTaskLock(gid, async () => {
-      const job = store.load().find((item) => item.asanaTaskGid === gid);
+      const job = (await store.load()).find((item) => item.asanaTaskGid === gid);
       if (!job) {
         return null;
       }
@@ -483,7 +527,7 @@ async function advanceJob(
     if (gate.action === "stop") {
       job.commented = true;
       job.detail = gate.detail;
-      persistJob(store, job);
+      await persistJob(store, job);
       return job;
     }
     if (gate.action === "wait") {
@@ -509,7 +553,7 @@ async function advanceJob(
   if (waitingDetail) {
     const ready = slots.filter((slot) => slot.activated).length;
     job.detail = slots.length > 1 ? `${ready} of ${slots.length} accounts ready. ${waitingDetail}` : waitingDetail;
-    persistJob(store, job);
+    await persistJob(store, job);
     return job;
   }
   for (const slot of slots) {
@@ -519,7 +563,7 @@ async function advanceJob(
     try {
       slot.resetCode = await passwordResetCode(options.client, signInName(slot));
       slot.resetCodeError = "";
-      persistJob(store, job);
+      await persistJob(store, job);
     } catch (error) {
       const reason = error instanceof Error ? error.message : "SailPoint did not issue a reset code.";
       slot.resetCodeError = reason;
@@ -539,7 +583,7 @@ async function advanceJob(
   // leaves the task Implemented, with a comment and a Resend action, and never Declined.
   await deliverDm(job, notes, { ...options, store });
   clearPassword(job);
-  persistJob(store, job);
+  await persistJob(store, job);
   return job;
 }
 
@@ -668,7 +712,7 @@ async function deliverDm(
   } else {
     job.dmError = result.detail;
   }
-  persistJob(options.store, job);
+  await persistJob(options.store, job);
   // The accounts are recorded whether or not the DM arrived, so the 10-day expiry still applies.
   const expiryStore = expiryStoreFor(options);
   if (expiryStore) {
@@ -713,7 +757,7 @@ async function deliverDm(
   } catch (error) {
     const reason = error instanceof Error ? error.message : "Asana did not save the DM comment.";
     job.dmError = `${job.dmError ?? ""} ${reason}`.trim();
-    persistJob(options.store, job);
+    await persistJob(options.store, job);
   }
 }
 
@@ -722,14 +766,14 @@ async function deliverDm(
 export async function resendAsanaDm(taskGid: string, options: AsanaCallOptions = {}): Promise<AsanaAccountStatus> {
   const gid = asanaTaskGid(taskGid);
   return withTaskLock(gid, async () => {
-    const store = options.store ?? fileJobStore();
+    const store = options.store ?? defaultJobStore();
     const desk = options.desk ?? await loadAsanaDesk();
     const gap = deskGap(desk);
     if (gap) {
       return notReady(gid, gap);
     }
     const client = options.client ?? sailPointClientForDesk();
-    const saved = store.load().find((item) => item.asanaTaskGid === gid);
+    const saved = (await store.load()).find((item) => item.asanaTaskGid === gid);
     const job = saved ?? (await recoverJob(gid, { ...options, client, desk }));
     if (!job) {
       throw new Error("No account was found for this task. Retry the request instead.");
@@ -748,7 +792,7 @@ export async function resendAsanaDm(taskGid: string, options: AsanaCallOptions =
     const notes = await writeTaskResult(job, { ...options, client, desk });
     await deliverDm(job, notes, { ...options, store, desk });
     clearPassword(job);
-    persistJob(store, job);
+    await persistJob(store, job);
     return statusOf(job);
   });
 }
@@ -821,7 +865,7 @@ async function failTask(
       clearPassword(job);
       job.failed = false;
       job.detail = `The task is already ${options.desk.doneStatus}.`;
-      persistJob(store, job);
+      await persistJob(store, job);
       return;
     }
   } catch {
@@ -830,7 +874,7 @@ async function failTask(
   job.failed = true;
   job.commented = true;
   job.detail = message;
-  persistJob(store, job);
+  await persistJob(store, job);
   const token = asanaAccessToken(options.token, options.desk);
   try {
     await writeTaskErrorNotes(job.asanaTaskGid, message, options);
@@ -857,7 +901,7 @@ async function failTask(
     const result = await notifyDeclinedTask(job.asanaTaskGid, message, options);
     lastDelivery.set(job, { ...result, detail: `Decline notice: ${result.detail}` });
   }
-  persistJob(store, job);
+  await persistJob(store, job);
 }
 
 // Tells the requester by Slack DM that the task was declined, with the reason. The team

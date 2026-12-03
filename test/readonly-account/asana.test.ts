@@ -139,11 +139,14 @@ function slackFetch(replies: { open?: unknown; post?: unknown } = {}) {
 }
 
 function memoryStore(seed: AsanaAccountJob[] = []) {
-  let jobs = seed;
+  const jobs = new Map(seed.map((job) => [job.asanaTaskGid, job]));
   return {
-    load: () => jobs,
-    save: (next: AsanaAccountJob[]) => {
-      jobs = next;
+    load: async () => [...jobs.values()],
+    put: async (job: AsanaAccountJob) => {
+      jobs.set(job.asanaTaskGid, job);
+    },
+    remove: async (taskGid: string) => {
+      jobs.delete(taskGid);
     },
   };
 }
@@ -604,6 +607,29 @@ INITIAL_PASSWORD: 261856
     assert.equal(status?.dmSent, true);
     assert.equal(slack.calls.length, 2);
     assert.equal(stories.length, 1);
+  });
+
+  it("gives a job that has not been tried yet a turn, even when five older jobs are queued", async () => {
+    const stories: unknown[] = [];
+    const { client } = fakeTenant({ ...READY_ROUTES, ...WAITING_ACCOUNT });
+    const older = [1, 2, 3, 4, 5].map((index) => ({
+      ...waitingJob(),
+      asanaTaskGid: `120000000000${index}`,
+      attempt: 5,
+    }));
+    const fresh = { ...waitingJob(), asanaTaskGid: "1200000000009", attempt: 0 };
+    const store = memoryStore([...older, fresh]);
+    const statuses = await tickAsanaAccounts({
+      token: "asana-token",
+      client,
+      store,
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch(stories, { notes: SLACK_NOTES }) as typeof fetch,
+      slack: slackFetch().options,
+    });
+    assert.equal(statuses.length, 5);
+    assert.ok(statuses.some((status) => status.asanaTaskGid === "1200000000009"));
   });
 
   it("leaves the task in Ready for TES until the invitation is sent", async () => {
@@ -1073,7 +1099,7 @@ REASON: Tenant unavailable.
       }) as typeof fetch,
     });
     assert.equal(status?.done, true);
-    const job = store.load()[0];
+    const job = (await store.load())[0];
     assert.equal(job?.user.email, first);
     assert.deepEqual(job?.companions?.map((slot) => slot.user.email), [second]);
     assert.equal(job?.companions?.[0]?.activated, true);
@@ -1111,7 +1137,7 @@ REASON: Tenant unavailable.
     });
     assert.equal(status?.done, false);
     assert.match(status?.detail ?? "", /1 of 2 accounts ready\./);
-    const job = store.load()[0];
+    const job = (await store.load())[0];
     assert.equal(job?.activated, true);
     assert.equal(job?.companions?.[0]?.activated, undefined);
     assert.equal(job?.resetCode, undefined);
@@ -1370,8 +1396,8 @@ INITIAL_PASSWORD: 261856
     assert.equal(stories.length, 0);
     assert.equal(updates.length, 0);
     assert.equal(calls.filter((call) => call.path.includes("generate-password-reset-token")).length, 0);
-    assert.equal(store.load()[0]?.failed, undefined);
-    assert.equal(store.load()[0]?.resetCode, undefined);
+    assert.equal((await store.load())[0]?.failed, undefined);
+    assert.equal((await store.load())[0]?.resetCode, undefined);
   });
 
   it("does not decline a finished task when two runs advance it at the same time", async () => {
@@ -1402,8 +1428,8 @@ INITIAL_PASSWORD: 261856
     assert.equal(first[0]?.failed, false);
     assert.equal(second[0]?.failed, false);
     assert.equal(second[0]?.done, true);
-    assert.equal(store.load()[0]?.failed, undefined);
-    assert.equal(store.load()[0]?.commented, true);
+    assert.equal((await store.load())[0]?.failed, undefined);
+    assert.equal((await store.load())[0]?.commented, true);
     assert.equal(
       updates.some((update) => JSON.stringify(update).includes("opt-declined")),
       false,
@@ -1644,7 +1670,7 @@ describe("Asana Slack DM", () => {
       slack: slack.options,
     });
     assert.equal(slack.calls.length, 0);
-    assert.equal(store.load()[0]?.commented, true);
+    assert.equal((await store.load())[0]?.commented, true);
   });
 
   it("sends a new code when the DM is resent, and the old code is not used", async () => {
@@ -1685,7 +1711,7 @@ describe("Asana Slack DM", () => {
     assert.equal(slack.calls.map((call) => call.method).join(","), "conversations.open,chat.postMessage");
     assert.match(String(slack.calls[1]?.body.text), /`482913`/);
     assert.doesNotMatch(String(slack.calls[1]?.body.text), /261856/);
-    const saved = store.load()[0];
+    const saved = (await store.load())[0];
     assert.equal(saved?.resetCode, "");
     assert.ok(saved?.dmSentAt);
     assert.match(JSON.stringify(stories[0]), /sent to the requester by Slack DM/);
@@ -1849,7 +1875,7 @@ describe("Asana one sender per task", () => {
     await tickAsanaAccounts({ ...shared, store: second });
     assert.equal(calls.filter((call) => call.path.includes("generate-password-reset-token")).length, 1);
     assert.equal(slack.calls.filter((call) => call.method === "chat.postMessage").length, 1);
-    const stopped = second.load()[0];
+    const stopped = (await second.load())[0];
     assert.equal(stopped?.commented, true);
     assert.match(stopped?.detail ?? "", /Another server is handling this task/);
   });
