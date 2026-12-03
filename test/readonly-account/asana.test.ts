@@ -17,8 +17,11 @@ import {
   fieldByName,
   finishPendingAsanaAccounts,
   leadSeFromAsanaTask,
+  intakeFromNotes,
+  MNDA_NOT_SIGNED_REASON,
   notifyDeclinedTask,
   resetAsanaDiscovery,
+  TOO_MANY_EMAILS_REASON,
   resendAsanaDm,
   resumeAsanaTask,
   statusField,
@@ -469,23 +472,23 @@ describe("Asana test-drive requests", () => {
       slack: slack.options,
     };
     const first = await acceptAsanaTask(TASK_GID, options);
-    assert.equal(first.userId, "maya.chen");
-    assert.equal(first.email, "maya.chen@testmail.identitysoon.com");
+    assert.equal(first.userId, "happy.panda2222");
+    assert.equal(first.email, "happy.panda2222@testmail.identitysoon.com");
     assert.equal(first.done, true);
     const created = calls.find((call) => call.method === "POST" && call.path === "/accounts/v1");
     assert.equal(
       (created?.body as { attributes: Record<string, string> }).attributes["e-mail"],
-      "maya.chen@testmail.identitysoon.com",
+      "happy.panda2222@testmail.identitysoon.com",
     );
     assert.equal(calls.filter((call) => call.path.includes("email-test-mode")).length, 0);
     assert.deepEqual(updates[0], {
-      data: { custom_fields: { "field-account": "maya.chen@testmail.identitysoon.com" } },
+      data: { custom_fields: { "field-account": "happy.panda2222@testmail.identitysoon.com" } },
     });
     assert.deepEqual(updates[1], { data: { custom_fields: { "field-status": "opt-eval" } } });
     assert.deepEqual(
       (updates[2] as { data: { custom_fields: Record<string, string> } }).data.custom_fields,
       {
-        "field-account": "maya.chen@testmail.identitysoon.com",
+        "field-account": "happy.panda2222@testmail.identitysoon.com",
         "field-code": "261856",
         "field-link": "https://beta-25503.identitynow-demo.com",
         "field-drive": "opt-done",
@@ -498,7 +501,7 @@ describe("Asana test-drive requests", () => {
 --- FULFILLMENT DETAILS ---
 STATUS: APPROVED
 TENANT_LINK: https://beta-25503.identitynow-demo.com
-SANDBOX_ACCOUNT: maya.chen@testmail.identitysoon.com
+SANDBOX_ACCOUNT: happy.panda2222@testmail.identitysoon.com
 INITIAL_PASSWORD: 261856
 --- END FULFILLMENT DETAILS ---
 `,
@@ -507,13 +510,13 @@ INITIAL_PASSWORD: 261856
     assert.equal(slack.calls.map((call) => call.method).join(","), "conversations.open,chat.postMessage");
     assert.deepEqual(slack.calls[0]?.body, { users: "U0AUACHKTDF" });
     assert.match(String(slack.calls[1]?.body.text), /`261856`/);
-    assert.match(String(slack.calls[1]?.body.text), /`maya\.chen@testmail\.identitysoon\.com`/);
+    assert.match(String(slack.calls[1]?.body.text), /`happy\.panda2222@testmail\.identitysoon\.com`/);
     assert.equal(stories.length, 1);
     assert.match(JSON.stringify(stories[0]), /sent to the requester by Slack DM/);
 
     const second = await acceptAsanaTask(TASK_GID, options);
     assert.equal(slack.calls.length, 2);
-    assert.equal(second.userId, "maya.chen");
+    assert.equal(second.userId, "happy.panda2222");
     assert.equal(calls.filter((call) => call.method === "POST" && call.path === "/accounts/v1").length, 1);
     assert.equal(updates.length, 4);
     assert.equal(accounts.length, 1);
@@ -540,7 +543,7 @@ INITIAL_PASSWORD: 261856
         users: { "user-matt": { name: "Matt Brands", email: "matt.brands@sailpoint.com" } },
       }) as typeof fetch,
     });
-    assert.equal(status.email, "maya.chen@testmail.identitysoon.com");
+    assert.equal(status.email, "happy.panda2222@testmail.identitysoon.com");
     assert.equal(status.done, true);
   });
 
@@ -556,7 +559,7 @@ INITIAL_PASSWORD: 261856
       random: () => 0,
       fetchImpl: asanaFetch([], { task: { name: "State Farm Mutual", custom_fields: [] } }) as typeof fetch,
     });
-    assert.equal(status.email, "maya.chen@testmail.identitysoon.com");
+    assert.equal(status.email, "happy.panda2222@testmail.identitysoon.com");
     assert.equal(calls.filter((call) => call.method === "POST" && call.path === "/accounts/v1").length, 1);
   });
 
@@ -574,11 +577,12 @@ INITIAL_PASSWORD: 261856
       random: () => 0,
     };
     const first = await acceptAsanaTask(TASK_GID, options);
-    const second = await acceptAsanaTask("1234567890124", options);
-    assert.equal(first.userId, "maya.chen");
-    assert.equal(first.email, "maya.chen@testmail.identitysoon.com");
-    assert.equal(second.userId, "maya.chen22");
-    assert.equal(second.email, "maya.chen22@testmail.identitysoon.com");
+    // A different random source gives the second customer a different name.
+    const second = await acceptAsanaTask("1234567890124", { ...options, random: () => 0.5 });
+    assert.equal(first.userId, "happy.panda2222");
+    assert.equal(first.email, "happy.panda2222@testmail.identitysoon.com");
+    assert.notEqual(second.userId, first.userId);
+    assert.match(second.email, /^[a-z]+\.[a-z]+[2-9]{4}@testmail\.identitysoon\.com$/);
   });
 
   it("finishes a waiting account when the tick runs", async () => {
@@ -751,7 +755,7 @@ INITIAL_PASSWORD: 261856
     assert.equal(created.length, 1);
     const attributes = (created[0]?.body as { attributes: Record<string, string> }).attributes;
     assert.equal(attributes.sourceId, "src-td");
-    assert.equal(attributes["e-mail"], "maya.chen@testmail.identitysoon.com");
+    assert.equal(attributes["e-mail"], "happy.panda2222@testmail.identitysoon.com");
     assert.equal(attributes.type, "TestDrive");
     assert.equal(attributes.status, "active");
     assert.equal(attributes.groups, undefined);
@@ -960,7 +964,7 @@ REASON: Tenant unavailable.
       fetchImpl,
     });
     assert.equal(status.done, true);
-    assert.equal(status.email, "maya.chen@testmail.identitysoon.com");
+    assert.equal(status.email, "happy.panda2222@testmail.identitysoon.com");
     assert.ok(urls.some((url) => url.includes("/sections/section-eval/addTask")));
     assert.ok(urls.some((url) => url.includes("/sections/section-implemented/addTask")));
     assert.equal(moves.length, 2);
@@ -968,7 +972,7 @@ REASON: Tenant unavailable.
       const fields = (update as { data?: { custom_fields?: Record<string, string> } }).data?.custom_fields;
       return Boolean(fields?.["field-code"]);
     }) as { data: { custom_fields: Record<string, string> } };
-    assert.equal(saved.data.custom_fields["field-account"], "maya.chen@testmail.identitysoon.com");
+    assert.equal(saved.data.custom_fields["field-account"], "happy.panda2222@testmail.identitysoon.com");
     assert.equal(saved.data.custom_fields["field-code"], "261856");
     assert.equal(saved.data.custom_fields["field-status"], undefined);
   });
@@ -995,13 +999,13 @@ REASON: Tenant unavailable.
     });
     assert.equal(status.done, true);
     assert.deepEqual(updates[0], {
-      data: { custom_fields: { "field-account": "maya.chen@testmail.identitysoon.com" } },
+      data: { custom_fields: { "field-account": "happy.panda2222@testmail.identitysoon.com" } },
     });
     assert.deepEqual(updates[1], {
       data: { resource_subtype: "custom", custom_type_status_option: "s-eval" },
     });
     const fields = (updates[2] as { data: { custom_fields: Record<string, string> } }).data.custom_fields;
-    assert.equal(fields["field-account"], "maya.chen@testmail.identitysoon.com");
+    assert.equal(fields["field-account"], "happy.panda2222@testmail.identitysoon.com");
     assert.equal(fields["field-code"], "261856");
     assert.equal(fields["field-status"], undefined);
     assert.deepEqual(updates[3], {
@@ -1011,7 +1015,7 @@ REASON: Tenant unavailable.
   });
 
   it("finishes an Evaluation task from the saved account email when this server has no job", async () => {
-    const email = "maya.chen@testmail.identitysoon.com";
+    const email = "happy.panda2222@testmail.identitysoon.com";
     const { accounts, routes } = rememberedAccounts();
     accounts.push({
       id: "acct-1",
@@ -1162,7 +1166,7 @@ REASON: Tenant unavailable.
 --- FULFILLMENT DETAILS ---
 STATUS: APPROVED
 TENANT_LINK: https://beta-25503.identitynow-demo.com
-SANDBOX_ACCOUNT: maya.chen@testmail.identitysoon.com
+SANDBOX_ACCOUNT: happy.panda2222@testmail.identitysoon.com
 INITIAL_PASSWORD: 261856
 --- END FULFILLMENT DETAILS ---
 `,
@@ -1367,10 +1371,157 @@ INITIAL_PASSWORD: 261856
       fetchImpl: asanaFetch([]) as typeof fetch,
     });
     assert.equal(status.failed, false);
-    assert.equal(status.email, "maya.chen@testmail.identitysoon.com");
+    assert.equal(status.email, "happy.panda2222@testmail.identitysoon.com");
     assert.equal(calls.filter((call) => call.method === "POST" && call.path === "/accounts/v1").length, 1);
   });
 });
+
+describe("Asana intake: MNDA and up to three emails", () => {
+  const withIntake = (extra: string) => `${SLACK_NOTES}\n${extra}`;
+
+  it("reads the MNDA answer and counts each distinct valid contact email", () => {
+    assert.deepEqual(intakeFromNotes("MNDA Signed?: Yes\nMain Contact Email(s): a.one@example.com"), {
+      mndaSigned: true,
+      emailCount: 1,
+    });
+    assert.equal(intakeFromNotes("MNDA Signed?: No").mndaSigned, false);
+    assert.equal(intakeFromNotes("Requester: Mo").mndaSigned, null);
+    assert.equal(intakeFromNotes("Requester: Mo").emailCount, 0);
+    assert.equal(
+      intakeFromNotes("Main Contact Email(s): A.One@example.com; b.two@example.com, a.one@example.com not-an-email")
+        .emailCount,
+      2,
+    );
+  });
+
+  it("declines an unsigned MNDA before any account is created, with the resubmit reason", async () => {
+    const stories: unknown[] = [];
+    const updates: unknown[] = [];
+    const { routes, accounts } = rememberedAccounts();
+    const { client } = fakeTenant({ ...READY_ROUTES, ...routes });
+    const slack = slackFetch();
+    const result = await acceptAsanaTask(TASK_GID, {
+      token: "asana-token",
+      client,
+      store: memoryStore(),
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch(stories, {
+        updates,
+        notes: withIntake("MNDA Signed?: No\nMain Contact Email(s): a.one@example.com"),
+      }) as typeof fetch,
+      random: () => 0,
+      slack: slack.options,
+    });
+    assert.equal(result.accepted, false);
+    assert.equal(result.failed, true);
+    assert.equal(result.detail, MNDA_NOT_SIGNED_REASON);
+    assert.equal(accounts.length, 0);
+    assert.match(String(slack.calls.find((call) => call.method === "chat.postMessage")?.body.text), /Reason: MNDA not signed\./);
+  });
+
+  it("declines a request with more than three customer emails", async () => {
+    const stories: unknown[] = [];
+    const { routes, accounts } = rememberedAccounts();
+    const { client } = fakeTenant({ ...READY_ROUTES, ...routes });
+    const slack = slackFetch();
+    const result = await acceptAsanaTask(TASK_GID, {
+      token: "asana-token",
+      client,
+      store: memoryStore(),
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch(stories, {
+        notes: withIntake(
+          "MNDA Signed?: Yes\nMain Contact Email(s): a.one@example.com, b.two@example.com, c.three@example.com, d.four@example.com",
+        ),
+      }) as typeof fetch,
+      random: () => 0,
+      slack: slack.options,
+    });
+    assert.equal(result.failed, true);
+    assert.equal(result.detail, TOO_MANY_EMAILS_REASON);
+    assert.equal(accounts.length, 0);
+  });
+
+  it("provisions one account per email and sends one DM that lists them all", async () => {
+    const stories: unknown[] = [];
+    const updates: unknown[] = [];
+    const { routes, accounts } = rememberedAccounts();
+    const { client } = fakeTenant({ ...READY_ROUTES, ...routes });
+    const slack = slackFetch();
+    const expiry = memoryExpiryStore();
+    // The first account draws the same names as before; the companion draws a different pair.
+    let draws = 0;
+    const result = await acceptAsanaTask(TASK_GID, {
+      token: "asana-token",
+      client,
+      store: memoryStore(),
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch(stories, {
+        updates,
+        notes: withIntake("MNDA Signed?: Yes\nMain Contact Email(s): a.one@example.com, b.two@example.com"),
+      }) as typeof fetch,
+      random: () => (draws++ < 6 ? 0 : 0.5),
+      slack: slack.options,
+      expiry,
+    });
+    assert.equal(result.done, true);
+    assert.equal(accounts.length, 2);
+    const emails = accounts.map((row) => (row.attributes as { "e-mail": string })["e-mail"]);
+    assert.equal(emails[0], "happy.panda2222@testmail.identitysoon.com");
+    assert.notEqual(emails[1], emails[0]);
+
+    const dms = slack.calls.filter((call) => call.method === "chat.postMessage");
+    assert.equal(dms.length, 1);
+    const text = String(dms[0]?.body.text);
+    assert.match(text, /You have 2 accounts\./);
+    assert.ok(text.includes(`Account 1: \`${emails[0]}\``));
+    assert.ok(text.includes(`Account 2: \`${emails[1]}\``));
+
+    const notesUpdate = updates.find((update) => (update as { data: { notes?: string } }).data.notes !== undefined) as {
+      data: { notes: string };
+    };
+    assert.match(notesUpdate.data.notes, new RegExp(`SANDBOX_ACCOUNT: ${emails[0]!.replace(/\./g, "\\.")}\\n`));
+    assert.ok(notesUpdate.data.notes.includes(`SANDBOX_ACCOUNT: ${emails[1]}`));
+    assert.equal((notesUpdate.data.notes.match(/INITIAL_PASSWORD:/g) ?? []).length, 2);
+    assert.ok(JSON.stringify(updates).includes(`${emails[0]}, ${emails[1]}`));
+
+    const record = expiry.rows.get("READONLY_EXPIRY#" + TASK_GID) as {
+      accounts: Array<{ account: string }>;
+    };
+    assert.deepEqual(record.accounts.map((entry) => entry.account), emails);
+  });
+});
+
+function memoryExpiryStore() {
+  const rows = new Map<string, unknown>();
+  return {
+    rows,
+    async get<T>(key: string) {
+      return (rows.get(key) as T | undefined) ?? null;
+    },
+    async put<T>(key: string, value: T) {
+      rows.set(key, value);
+    },
+    async create<T>(key: string, value: T) {
+      if (rows.has(key)) {
+        return false;
+      }
+      rows.set(key, value);
+      return true;
+    },
+    async delete(key: string) {
+      rows.delete(key);
+    },
+    async list<T>(prefix: string) {
+      return [...rows.entries()]
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([key, value]) => ({ key, value: value as T, updatedAt: "" }));
+    },
+  };
+}
 
 describe("Asana Slack DM", () => {
   it("keeps the task Implemented and comments when Slack cannot deliver the DM", async () => {

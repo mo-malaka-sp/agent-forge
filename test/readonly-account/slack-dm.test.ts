@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 
 import {
   declineDmText,
+  expiryPromptMessage,
   sendDeclineDm,
   sendTestDriveDm,
   slackUserIdFromNotes,
@@ -12,8 +13,7 @@ import {
 
 const DM: TestDriveDm = {
   slackUserId: "U0AUACHKTDF",
-  account: "jade.ortiz@testmail.identitysoon.com",
-  code: "261856",
+  accounts: [{ account: "jade.ortiz@testmail.identitysoon.com", code: "261856" }],
   tenantLink: "https://beta-25503.identitynow-demo.com",
 };
 
@@ -218,5 +218,57 @@ describe("Test Drive DM text", () => {
     assert.match(text, /Account: `jade\.ortiz@testmail\.identitysoon\.com`/);
     assert.match(text, /One-time code: `261856` \(valid for 60 minutes\)/);
     assert.match(text, /Enter the code `261856`/);
+  });
+
+  it("lists every account with its own code when a request has several", () => {
+    const text = testDriveDmText({
+      tenantLink: DM.tenantLink,
+      accounts: [
+        { account: "a.one@testmail.identitysoon.com", code: "111111" },
+        { account: "b.two@testmail.identitysoon.com", code: "222222" },
+        { account: "c.three@testmail.identitysoon.com", code: "333333" },
+      ],
+    });
+    assert.match(text, /You have 3 accounts\./);
+    assert.match(text, /Account 1: `a\.one@testmail\.identitysoon\.com`, one-time code `111111`/);
+    assert.match(text, /Account 2: `b\.two@testmail\.identitysoon\.com`, one-time code `222222`/);
+    assert.match(text, /Account 3: `c\.three@testmail\.identitysoon\.com`, one-time code `333333`/);
+  });
+
+  it("sends one DM for a multi-account request", async () => {
+    const slack = fakeSlack();
+    const result = await sendTestDriveDm(
+      {
+        ...DM,
+        accounts: [
+          { account: "a.one@testmail.identitysoon.com", code: "111111" },
+          { account: "b.two@testmail.identitysoon.com", code: "222222" },
+        ],
+      },
+      slack.options,
+    );
+    assert.equal(result.status, "sent");
+    assert.equal(slack.calls.filter((call) => call.method === "chat.postMessage").length, 1);
+  });
+});
+
+describe("Expiry prompt", () => {
+  it("offers Extend and Deprovision buttons that carry the task id", () => {
+    const message = expiryPromptMessage({
+      slackUserId: "U0AUACHKTDF",
+      taskGid: "1214567890123456",
+      accounts: ["a.one@testmail.identitysoon.com", "b.two@testmail.identitysoon.com"],
+    });
+    const actions = message.blocks?.find((block) => (block as { type?: string }).type === "actions") as {
+      elements: Array<{ action_id: string; value: string }>;
+    };
+    assert.deepEqual(
+      actions.elements.map((element) => [element.action_id, element.value]),
+      [
+        ["saf_expiry_extend", "extend:1214567890123456"],
+        ["saf_expiry_deprovision", "deprovision:1214567890123456"],
+      ],
+    );
+    assert.match(message.text, /reached 10 business days/);
   });
 });

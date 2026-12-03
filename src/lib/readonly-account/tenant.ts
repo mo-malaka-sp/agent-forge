@@ -578,6 +578,37 @@ export function generateTestUser(digits: number, random: () => number = Math.ran
 
 export const NAME_LISTS = { first: FIRST_NAMES, last: LAST_NAMES, digits: DIGITS };
 
+// Test Drive accounts use fun adjective.animal names with a 4-digit suffix, agreed in the
+// Dec 2 feedback meeting. The suffix keeps names unique. Lead SE customers keep the older names.
+const FUN_ADJECTIVES = [
+  "happy", "brave", "calm", "bright", "swift", "clever", "eager", "gentle", "jolly", "lively",
+  "mighty", "nimble", "proud", "quiet", "sunny", "witty", "zesty", "bold", "cosmic", "daring",
+  "fuzzy", "golden", "jazzy", "keen", "lucky", "merry", "noble", "rapid", "silver", "tidy",
+] as const;
+const FUN_ANIMALS = [
+  "panda", "otter", "falcon", "tiger", "koala", "badger", "lynx", "heron", "fox", "owl",
+  "whale", "gecko", "bison", "lemur", "moose", "narwhal", "puffin", "raven", "sloth", "tapir",
+  "walrus", "yak", "zebra", "ibis", "jaguar", "kiwi", "llama", "magpie", "newt", "quokka",
+] as const;
+export const FUN_NAME_DIGITS = 4;
+
+export function generateFunTestUser(random: () => number = Math.random): TestUser {
+  const adjective = pick(FUN_ADJECTIVES, random);
+  const animal = pick(FUN_ANIMALS, random);
+  let suffix = "";
+  for (let index = 0; index < FUN_NAME_DIGITS; index += 1) {
+    suffix += pick(DIGITS.split(""), random);
+  }
+  const id = `${adjective}.${animal}${suffix}`;
+  return {
+    id,
+    name: `${capitalize(adjective)} ${capitalize(animal)}`,
+    givenName: capitalize(adjective),
+    familyName: capitalize(animal),
+    email: `${id}@${TEST_EMAIL_DOMAIN}`,
+  };
+}
+
 async function isTaken(client: Client, sourceId: string, user: TestUser): Promise<boolean> {
   const names = user.email && user.email !== user.id ? [user.id, user.email] : [user.id];
   for (const name of names) {
@@ -612,13 +643,11 @@ export async function pickUniqueUser(
   random: () => number = Math.random,
 ): Promise<{ user: TestUser; attempts: number }> {
   let attempts = 0;
-  for (const digits of [0, 2, 3]) {
-    for (let index = 0; index < ATTEMPTS_PER_LENGTH; index += 1) {
-      attempts += 1;
-      const user = generateTestUser(digits, random);
-      if (!(await isTaken(client, sourceId, user))) {
-        return { user, attempts };
-      }
+  for (let index = 0; index < ATTEMPTS_PER_LENGTH; index += 1) {
+    attempts += 1;
+    const user = generateFunTestUser(random);
+    if (!(await isTaken(client, sourceId, user))) {
+      return { user, attempts };
     }
   }
   throw new Error(

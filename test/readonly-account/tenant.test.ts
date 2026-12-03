@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import {
   activateTestAccount,
   createTestAccount,
+  generateFunTestUser,
   generateTestUser,
   NAME_LISTS,
   leadSePlusAddress,
@@ -189,7 +190,7 @@ describe("read-only test account generation", () => {
     assert.equal(result.attempts, 2);
   });
 
-  it("switches to three digits after ten collisions, then stops", async () => {
+  it("gives up after ten taken names with a clear error", async () => {
     const { client } = fakeTenant({
       "GET /accounts/v1": () => [],
       "GET /identities/v1": (call) => {
@@ -197,7 +198,24 @@ describe("read-only test account generation", () => {
         return alias ? [{ id: "someone", alias }] : [{ id: "someone" }];
       },
     });
-    await assert.rejects(() => pickUniqueUser(client, "src-admins"), /after 30 attempts/);
+    await assert.rejects(() => pickUniqueUser(client, "src-admins"), /after 10 attempts/);
+  });
+
+  it("generates adjective.animal names with a four-digit suffix", () => {
+    const user = generateFunTestUser(() => 0);
+    assert.equal(user.id, "happy.panda2222");
+    assert.equal(user.name, "Happy Panda");
+    assert.equal(user.email, "happy.panda2222@testmail.identitysoon.com");
+    for (let seed = 0; seed < 50; seed += 1) {
+      let calls = 0;
+      const random = () => {
+        calls += 1;
+        return ((seed + calls) * 7919) % 1000 / 1000;
+      };
+      const generated = generateFunTestUser(random);
+      assert.match(generated.id, /^[a-z]+\.[a-z]+[2-9]{4}$/);
+      assert.doesNotMatch(generated.id, /[01]/);
+    }
   });
 });
 
@@ -316,11 +334,11 @@ describe("read-only account creation", () => {
     const result = await createTestAccount(client, () => 0);
     const created = calls.find((call) => call.method === "POST" && call.path === "/accounts/v1");
     const attributes = (created?.body as { attributes?: Record<string, string> }).attributes;
-    assert.equal(attributes?.["e-mail"], "maya.chen@testmail.identitysoon.com");
+    assert.equal(attributes?.["e-mail"], "happy.panda2222@testmail.identitysoon.com");
     assert.equal(attributes?.type, "TestDrive");
     assert.equal(attributes?.status, "active");
     assert.equal(attributes?.sourceId, "src-td");
-    assert.equal(result.user.name, "Maya Chen");
+    assert.equal(result.user.name, "Happy Panda");
     // IdentityNow is not listed as a source; its id comes from the identity during activation.
     assert.equal(result.refs.identityNowSourceId, "");
     assert.equal(result.emailRedirect, null);
@@ -673,9 +691,9 @@ describe("TestDriveUsers accounts", () => {
     assert.equal(created.length, 1);
     assert.deepEqual((created[0]?.body as { attributes: Record<string, string> }).attributes, {
       sourceId: "src-td",
-      givenName: "Maya",
-      familyName: "Chen",
-      "e-mail": "maya.chen@testmail.identitysoon.com",
+      givenName: "Happy",
+      familyName: "Panda",
+      "e-mail": "happy.panda2222@testmail.identitysoon.com",
       type: "TestDrive",
       status: "active",
     });

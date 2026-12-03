@@ -11,6 +11,8 @@ const PUBLIC_PATHS = new Set([
   "/api/readonly-account/asana",
   "/api/readonly-account/asana/tick",
   "/api/readonly-account/asana/webhook",
+  "/api/readonly-account/expiry/sweep",
+  "/api/readonly-account/slack/interactions",
   "/api/poc-tracker/asana/webhook",
   "/api/ask-tenant/mcp",
   "/webhooks/saf",

@@ -29,9 +29,12 @@ import {
   createTestAccount,
   findAsanaDriveAccounts,
   findTestAccountByEmail,
+  type ActivationResult,
+  type CreateResult,
   type TenantRefs,
   type TestUser,
 } from "@/lib/readonly-account/tenant";
+import { recordTestDriveAccounts } from "@/lib/readonly-account/expiry";
 
 type SailClient = ReturnType<typeof sailPointClientForDesk>;
 
@@ -49,6 +52,21 @@ const TASK_FIELDS = [
   "custom_fields.people_value.name",
   "custom_fields.people_value.email",
 ].join(",");
+
+// One Test Drive account. A request can hold up to three; the job itself is the first one.
+export type AccountSlot = {
+  user: TestUser;
+  refs: TenantRefs;
+  sailPointTaskId: string | null;
+  processed: boolean;
+  inviteSent: boolean;
+  inviteError: string | null;
+  attempt: number;
+  identityId?: string | null;
+  activated?: boolean;
+  resetCode?: string;
+  resetCodeError?: string;
+};
 
 export type AsanaAccountJob = {
   asanaTaskGid: string;
@@ -68,6 +86,10 @@ export type AsanaAccountJob = {
   // Set once Slack accepts the DM. A saved job with this value is never sent again.
   dmSentAt?: string;
   dmError?: string;
+  // Accounts 2 and 3 when the request names more than one customer email.
+  companions?: AccountSlot[];
+  identityId?: string | null;
+  activated?: boolean;
 };
 
 export type AsanaAccountStatus = {
@@ -124,6 +146,8 @@ type AsanaCallOptions = {
   slack?: SlackDmOptions;
   // Shared store for the per-task claim. Defaults to the deployed table, or none locally.
   claims?: SafPocStore | null;
+  // Expiry records. Defaults to the deployed table, or none locally.
+  expiry?: SafPocStore | null;
 };
 
 export type LeadSe = {
@@ -241,7 +265,21 @@ async function acceptLocked(gid: string, options: AsanaCallOptions): Promise<Asa
   } else if (existing) {
     return statusOf(await advanceJob(existing, store, { ...options, client, desk }));
   }
-  const opened = await createTestAccount(client, options.random ?? Math.random, "");
+  // The intake is checked before any account is created. Nothing is provisioned for an
+  // MNDA that is not signed, or for more customer emails than one request allows.
+  const intake = await readIntake(gid, { ...options, desk });
+  if (intake.mndaSigned === false) {
+    return declineAtIntake(gid, MNDA_NOT_SIGNED_REASON, { ...options, desk });
+  }
+  if (intake.emailCount > MAX_ACCOUNTS_PER_REQUEST) {
+    return declineAtIntake(gid, TOO_MANY_EMAILS_REASON, { ...options, desk });
+  }
+  const random = options.random ?? Math.random;
+  const opened = await createTestAccount(client, random, "");
+  const companions: AccountSlot[] = [];
+  for (let index = 1; index < Math.max(1, intake.emailCount); index += 1) {
+    companions.push(slotFrom(await createTestAccount(client, random, "")));
+  }
   const job: AsanaAccountJob = {
     asanaTaskGid: gid,
     user: opened.user,
@@ -254,6 +292,7 @@ async function acceptLocked(gid: string, options: AsanaCallOptions): Promise<Asa
     commented: false,
     detail: "Account requested.",
     createdAt: new Date().toISOString(),
+    ...(companions.length > 0 ? { companions } : {}),
   };
   persistJob(store, job);
   try {
@@ -438,7 +477,8 @@ async function advanceJob(
   }
   // Before the first code is issued, make sure this task is not already finished and that
   // no other server holds it. Several servers can each know about the same account.
-  if (!job.resetCode && !job.dmSentAt) {
+  const codeIssued = allSlots(job).some((slot) => Boolean(slot.resetCode));
+  if (!codeIssued && !job.dmSentAt) {
     const gate = await gateFirstCode(job, options);
     if (gate.action === "stop") {
       job.commented = true;
@@ -450,35 +490,31 @@ async function advanceJob(
       return job;
     }
   }
-  const result = await activateTestAccount(options.client, {
-    ...job.refs,
-    userId: job.user.id,
-    accountName: job.refs.accountNameIsEmail ? job.user.email : job.user.id,
-    taskId: job.sailPointTaskId,
-    attempt: job.attempt,
-    processed: job.processed,
-    sendInvite: true,
-    inviteEmail: job.user.email,
-    inviteSent: job.inviteSent,
-    inviteError: job.inviteError,
-  });
-  job.attempt += 1;
-  job.processed = result.processed;
-  job.inviteSent = result.inviteSent;
-  job.inviteError = result.inviteError;
-  job.detail = result.detail;
-  if (!result.done) {
-    persistJob(store, job);
-    return job;
+  // Every account must be active before any code is issued, so the DM lists them all at once.
+  const slots = allSlots(job);
+  for (const slot of slots) {
+    if (slot.activated) {
+      continue;
+    }
+    const result = await activateSlot(options.client, slot);
+    job.detail = result.detail;
+    if (!result.done) {
+      persistJob(store, job);
+      return job;
+    }
+    slot.activated = true;
   }
-  if (!job.resetCode) {
+  for (const slot of slots) {
+    if (slot.resetCode) {
+      continue;
+    }
     try {
-      job.resetCode = await passwordResetCode(options.client, signInName(job));
-      job.resetCodeError = "";
+      slot.resetCode = await passwordResetCode(options.client, signInName(slot));
+      slot.resetCodeError = "";
       persistJob(store, job);
     } catch (error) {
       const reason = error instanceof Error ? error.message : "SailPoint did not issue a reset code.";
-      job.resetCodeError = reason;
+      slot.resetCodeError = reason;
       await failTask(job, store, `Reset code was not issued. ${reason}`, options);
       return job;
     }
@@ -499,6 +535,104 @@ async function advanceJob(
   return job;
 }
 
+// Checks the intake fields the team agreed on. "No" for MNDA declines the request. More
+// than three customer emails declines it too, so a second request is needed for more.
+export const MNDA_NOT_SIGNED_REASON =
+  "MNDA not signed. Resubmit the request once the MNDA or Eval Agreement is signed.";
+export const TOO_MANY_EMAILS_REASON =
+  "Up to 3 customer emails are allowed per request. Submit a second request for more.";
+export const MAX_ACCOUNTS_PER_REQUEST = 3;
+const MNDA_LINE = /^\s*MNDA Signed\?:\s*(Yes|No)\s*$/im;
+const CONTACT_LINE = /^\s*Main Contact Email\(s\):[ \t]*(.*)$/im;
+
+export type TaskIntake = { mndaSigned: boolean | null; emailCount: number };
+
+export function intakeFromNotes(notes: string): TaskIntake {
+  const mnda = notes.match(MNDA_LINE)?.[1]?.toLowerCase();
+  const raw = notes.match(CONTACT_LINE)?.[1] ?? "";
+  const emails = new Set(
+    raw
+      .split(/[\s,;]+/)
+      .map((value) => value.trim().toLowerCase())
+      .filter((value) => EMAIL.test(value)),
+  );
+  return {
+    mndaSigned: mnda === "yes" ? true : mnda === "no" ? false : null,
+    emailCount: emails.size,
+  };
+}
+
+async function readIntake(
+  gid: string,
+  options: AsanaCallOptions & { desk: AsanaDeskConfig },
+): Promise<TaskIntake> {
+  const token = asanaAccessToken(options.token, options.desk);
+  const task = await fetchAsanaTask(gid, token, options.fetchImpl ?? fetch, true);
+  return intakeFromNotes(task.notes ?? "");
+}
+
+// Declines a task before any account exists. Same steps as a failed provisioning, without a job.
+async function declineAtIntake(
+  gid: string,
+  reason: string,
+  options: AsanaCallOptions & { desk: AsanaDeskConfig },
+): Promise<AsanaAccountStatus> {
+  const token = asanaAccessToken(options.token, options.desk);
+  const fetchImpl = options.fetchImpl ?? fetch;
+  await writeTaskErrorNotes(gid, reason, options);
+  await commentAsanaOnce(gid, `SAF Test Drive\n${reason}`, token, fetchImpl);
+  await setTaskStatus(gid, options.desk.declinedStatus, options);
+  const delivery = await notifyDeclinedTask(gid, reason, options);
+  return {
+    accepted: false,
+    asanaTaskGid: gid,
+    userId: "",
+    email: "",
+    done: false,
+    failed: true,
+    detail: reason,
+    dmSent: delivery.status === "sent",
+    dmDetail: `Decline notice: ${delivery.detail}`,
+  };
+}
+
+function slotFrom(opened: CreateResult): AccountSlot {
+  return {
+    user: opened.user,
+    refs: opened.refs,
+    sailPointTaskId: opened.taskId,
+    processed: false,
+    inviteSent: false,
+    inviteError: null,
+    attempt: 0,
+  };
+}
+
+function allSlots(job: AsanaAccountJob): AccountSlot[] {
+  return [job, ...(job.companions ?? [])];
+}
+
+async function activateSlot(client: SailClient, slot: AccountSlot): Promise<ActivationResult> {
+  const result = await activateTestAccount(client, {
+    ...slot.refs,
+    userId: slot.user.id,
+    accountName: slot.refs.accountNameIsEmail ? slot.user.email : slot.user.id,
+    taskId: slot.sailPointTaskId,
+    attempt: slot.attempt,
+    processed: slot.processed,
+    sendInvite: true,
+    inviteEmail: slot.user.email,
+    inviteSent: slot.inviteSent,
+    inviteError: slot.inviteError,
+  });
+  slot.attempt += 1;
+  slot.processed = result.processed;
+  slot.inviteSent = result.inviteSent;
+  slot.inviteError = result.inviteError;
+  slot.identityId = result.identityId ?? slot.identityId ?? null;
+  return result;
+}
+
 // The DM outcome for a call, kept out of the saved job. Each call reads only its own result.
 const lastDelivery = new WeakMap<AsanaAccountJob, DmResult>();
 
@@ -510,11 +644,11 @@ async function deliverDm(
   if (job.dmSentAt) {
     return;
   }
+  const slackUserId = slackUserIdFromNotes(notes);
   const result = await sendTestDriveDm(
     {
-      slackUserId: slackUserIdFromNotes(notes),
-      account: job.user.email,
-      code: job.resetCode ?? "",
+      slackUserId,
+      accounts: allSlots(job).map((slot) => ({ account: slot.user.email, code: slot.resetCode ?? "" })),
       tenantLink: tenantLink(options.desk),
     },
     options.slack,
@@ -527,6 +661,31 @@ async function deliverDm(
     job.dmError = result.detail;
   }
   persistJob(options.store, job);
+  // The accounts are recorded whether or not the DM arrived, so the 10-day expiry still applies.
+  const expiryStore = expiryStoreFor(options);
+  if (expiryStore) {
+    try {
+      await recordTestDriveAccounts(expiryStore, {
+        taskGid: job.asanaTaskGid,
+        slackUserId,
+        createdAt: job.createdAt,
+        accounts: allSlots(job).map((slot) => ({
+          account: slot.user.email,
+          signInName: signInName(slot),
+          identityId: slot.identityId ?? null,
+        })),
+      });
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          timestamp: new Date().toISOString(),
+          taskGid: job.asanaTaskGid,
+          kind: "expiry-record",
+          error: error instanceof Error ? error.message : "unknown_error",
+        }),
+      );
+    }
+  }
   console.log(
     JSON.stringify({
       timestamp: new Date().toISOString(),
@@ -573,8 +732,10 @@ export async function resendAsanaDm(taskGid: string, options: AsanaCallOptions =
     if (!job.commented) {
       throw new Error("The account is still being set up. Resend the DM after the task is Implemented.");
     }
-    job.resetCode = await passwordResetCode(client, signInName(job));
-    job.resetCodeError = "";
+    for (const slot of allSlots(job)) {
+      slot.resetCode = await passwordResetCode(client, signInName(slot));
+      slot.resetCodeError = "";
+    }
     job.dmSentAt = undefined;
     const notes = await writeTaskResult(job, { ...options, client, desk });
     await deliverDm(job, notes, { ...options, store, desk });
@@ -737,13 +898,23 @@ export async function declineAsanaTask(taskGid: string, options: AsanaCallOption
   await setTaskStatus(taskGid, desk.declinedStatus, { ...options, desk });
 }
 
-function signInName(job: AsanaAccountJob): string {
-  return job.refs.accountNameIsEmail ? job.user.email : job.user.id;
+function signInName(slot: AccountSlot): string {
+  return slot.refs.accountNameIsEmail ? slot.user.email : slot.user.id;
 }
 
 function clearPassword(job: AsanaAccountJob) {
   job.commented = true;
-  job.resetCode = "";
+  for (const slot of allSlots(job)) {
+    slot.resetCode = "";
+  }
+}
+
+// The expiry records use the shared table. Locally there is one process, so none is kept.
+function expiryStoreFor(options: AsanaCallOptions): SafPocStore | null {
+  if (options.expiry !== undefined) {
+    return options.expiry;
+  }
+  return process.env.SAF_POC_TABLE_NAME?.trim() ? getSafPocStore() : null;
 }
 
 async function passwordResetCode(client: SailClient, userId: string): Promise<string> {
@@ -949,7 +1120,7 @@ async function writeAccountField(
   const account = requireNamedField(fields, options.desk.accountField);
   await putCustomFields(
     job.asanaTaskGid,
-    { [requireGid(account, options.desk.accountField)]: job.user.email },
+    { [requireGid(account, options.desk.accountField)]: allSlots(job).map((slot) => slot.user.email).join(", ") },
     token,
     fetchImpl,
   );
@@ -971,7 +1142,8 @@ async function recoverJob(
   const fields = await projectCustomFields(projectGid, token, fetchImpl);
   const accountField = fieldByName(fields, options.desk.accountField);
   const value = (task.custom_fields ?? []).find((field) => field.gid === accountField?.gid);
-  const email = (value?.text_value || value?.display_value || "").trim();
+  // A request with several accounts stores them comma-joined. Recovery restores the first one.
+  const email = (value?.text_value || value?.display_value || "").split(",")[0]?.trim() ?? "";
   if (!EMAIL.test(email)) {
     return null;
   }
@@ -1014,16 +1186,19 @@ async function writeTaskResult(
   const link = requireNamedField(fields, options.desk.tenantLinkField);
   const drive = requireNamedField(fields, DRIVE_STATUS_FIELD);
   const linkValue = tenantLink(options.desk);
+  const slots = allSlots(job);
   const values: Record<string, string> = {
-    [requireGid(account, options.desk.accountField)]: job.user.email,
-    [requireGid(code, options.desk.codeField)]: job.resetCode ?? "",
+    [requireGid(account, options.desk.accountField)]: slots.map((slot) => slot.user.email).join(", "),
+    [requireGid(code, options.desk.codeField)]: slots.map((slot) => slot.resetCode ?? "").join(", "),
     [requireGid(link, options.desk.tenantLinkField)]: linkValue,
     [requireGid(drive, DRIVE_STATUS_FIELD)]: enumOptionGid(drive, DRIVE_STATUS_DONE),
   };
   const notes = appendFulfillmentNotes(task.notes ?? "", {
     tenantLink: linkValue,
-    sandboxAccount: job.user.email,
-    initialPassword: job.resetCode ?? "",
+    accounts: slots.map((slot) => ({
+      sandboxAccount: slot.user.email,
+      initialPassword: slot.resetCode ?? "",
+    })),
   });
   // Fields and the description are written first. The status changes only after
   // this update succeeds, so a task is never Implemented without its notes.
@@ -1170,15 +1345,23 @@ async function putTaskNotes(
   }
 }
 
+// One SANDBOX_ACCOUNT and INITIAL_PASSWORD pair per account, in order. A single-account
+// request writes the same block as before.
 function appendFulfillmentNotes(
   existingNotes: string,
-  details: { tenantLink: string; sandboxAccount: string; initialPassword: string },
+  details: {
+    tenantLink: string;
+    accounts: Array<{ sandboxAccount: string; initialPassword: string }>;
+  },
 ): string {
+  const accountLines = details.accounts.flatMap((entry) => [
+    `SANDBOX_ACCOUNT: ${entry.sandboxAccount}`,
+    `INITIAL_PASSWORD: ${entry.initialPassword}`,
+  ]);
   return replaceFulfillmentBlock(existingNotes, [
     "STATUS: APPROVED",
     `TENANT_LINK: ${details.tenantLink}`,
-    `SANDBOX_ACCOUNT: ${details.sandboxAccount}`,
-    `INITIAL_PASSWORD: ${details.initialPassword}`,
+    ...accountLines,
   ]);
 }
 

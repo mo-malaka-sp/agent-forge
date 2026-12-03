@@ -12,6 +12,9 @@ const AUTH_ERRORS = new Set(["invalid_auth", "not_authed", "token_revoked", "tok
 const SCOPE_ERRORS = new Set(["missing_scope", "not_allowed_token_type"]);
 const USER_ERRORS = new Set(["user_not_found", "users_not_found", "user_not_visible"]);
 
+export const EXPIRY_EXTEND_ACTION = "saf_expiry_extend";
+export const EXPIRY_DEPROVISION_ACTION = "saf_expiry_deprovision";
+
 export type DmOutcome =
   | "sent"
   | "missing_slack_credentials"
@@ -35,12 +38,18 @@ export type SlackDmOptions = {
   now?: () => number;
 };
 
-export type TestDriveDm = {
-  slackUserId: string;
+export type DmAccount = {
   account: string;
   code: string;
+};
+
+export type TestDriveDm = {
+  slackUserId: string;
+  accounts: DmAccount[];
   tenantLink: string;
 };
+
+type SlackMessage = { text: string; blocks?: unknown[] };
 
 type SlackReply = {
   ok: boolean;
@@ -56,21 +65,40 @@ export function slackUserIdFromNotes(notes: string): string {
   return notes.match(SLACK_USER_ID_LINE)?.[1] ?? "";
 }
 
-export function testDriveDmText(input: Omit<TestDriveDm, "slackUserId">): string {
+export function testDriveDmText(input: { accounts: DmAccount[]; tenantLink: string }): string {
   // Backticks keep the email and code from being auto-linked or mis-read.
+  if (input.accounts.length === 1) {
+    const [only] = input.accounts;
+    return [
+      "Your SAF Test Drive is ready.",
+      "",
+      `Tenant: ${input.tenantLink}`,
+      `Account: \`${only.account}\``,
+      `One-time code: \`${only.code}\` (valid for 60 minutes)`,
+      "",
+      "To sign in:",
+      `1. Open ${input.tenantLink}.`,
+      "2. Choose Forgot password, then enter your account email.",
+      `3. Enter the code \`${only.code}\` and set your own password.`,
+      "",
+      "Do not share this code. If it has expired, ask your SE to resend it.",
+    ].join("\n");
+  }
   return [
-    "Your SAF Test Drive is ready.",
+    `Your SAF Test Drive is ready. You have ${input.accounts.length} accounts.`,
     "",
     `Tenant: ${input.tenantLink}`,
-    `Account: \`${input.account}\``,
-    `One-time code: \`${input.code}\` (valid for 60 minutes)`,
+    ...input.accounts.map(
+      (entry, index) =>
+        `Account ${index + 1}: \`${entry.account}\`, one-time code \`${entry.code}\` (valid for 60 minutes)`,
+    ),
     "",
-    "To sign in:",
+    "To sign in, for each account:",
     `1. Open ${input.tenantLink}.`,
-    "2. Choose Forgot password, then enter your account email.",
-    `3. Enter the code \`${input.code}\` and set your own password.`,
+    "2. Choose Forgot password, then enter that account's email.",
+    "3. Enter its code and set your own password.",
     "",
-    "Do not share this code. If it has expired, ask your SE to resend it.",
+    "Do not share these codes. If one has expired, ask your SE to resend it.",
   ].join("\n");
 }
 
@@ -95,10 +123,52 @@ export function declineDmText(input: { slackUserId: string; reason: string }): s
   ].join("\n");
 }
 
+// Asks the requester whether to keep the Test Drive accounts after 10 business days.
+// The buttons carry the Asana task id. Only the requester's click is accepted (see expiry.ts).
+export function expiryPromptMessage(input: {
+  slackUserId: string;
+  taskGid: string;
+  accounts: string[];
+}): SlackMessage {
+  const list = input.accounts.map((account) => `\`${account}\``).join(", ");
+  const text = `SAF Test Drive account expiry: ${input.accounts.join(", ")} reached 10 business days. Choose Extend or Deprovision.`;
+  return {
+    text,
+    blocks: [
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text: `Hi <@${input.slackUserId}>,\nYour SAF Test Drive account${input.accounts.length > 1 ? "s" : ""} ${list} reached 10 business days. Do you want to keep ${input.accounts.length > 1 ? "them" : "it"}?`,
+        },
+      },
+      {
+        type: "actions",
+        elements: [
+          {
+            type: "button",
+            action_id: EXPIRY_EXTEND_ACTION,
+            style: "primary",
+            text: { type: "plain_text", text: "Extend 10 days" },
+            value: `extend:${input.taskGid}`,
+          },
+          {
+            type: "button",
+            action_id: EXPIRY_DEPROVISION_ACTION,
+            style: "danger",
+            text: { type: "plain_text", text: "Deprovision" },
+            value: `deprovision:${input.taskGid}`,
+          },
+        ],
+      },
+    ],
+  };
+}
+
 export async function sendTestDriveDm(input: TestDriveDm, options: SlackDmOptions = {}): Promise<DmResult> {
   return deliverDm(
     input.slackUserId,
-    () => testDriveDmText({ account: input.account, code: input.code, tenantLink: input.tenantLink }),
+    () => ({ text: testDriveDmText({ accounts: input.accounts, tenantLink: input.tenantLink }) }),
     options,
   );
 }
@@ -107,12 +177,19 @@ export async function sendDeclineDm(
   input: { slackUserId: string; reason: string },
   options: SlackDmOptions = {},
 ): Promise<DmResult> {
-  return deliverDm(input.slackUserId, () => declineDmText(input), options);
+  return deliverDm(input.slackUserId, () => ({ text: declineDmText(input) }), options);
+}
+
+export async function sendExpiryPromptDm(
+  input: { slackUserId: string; taskGid: string; accounts: string[] },
+  options: SlackDmOptions = {},
+): Promise<DmResult> {
+  return deliverDm(input.slackUserId, () => expiryPromptMessage(input), options);
 }
 
 async function deliverDm(
   rawSlackUserId: string,
-  buildText: () => string,
+  buildMessage: () => SlackMessage,
   options: SlackDmOptions,
 ): Promise<DmResult> {
   const token = (options.token ?? process.env.SLACK_BOT_TOKEN ?? "").trim();
@@ -134,12 +211,14 @@ async function deliverDm(
   if (!channel) {
     return { status: "slack_rejected", detail: "Slack did not open a direct message with the requester." };
   }
+  const message = buildMessage();
   const posted = await callWithRetry(
     token,
     "chat.postMessage",
     {
       channel,
-      text: buildText(),
+      text: message.text,
+      ...(message.blocks ? { blocks: message.blocks } : {}),
       unfurl_links: false,
       unfurl_media: false,
     },
