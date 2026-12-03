@@ -14,6 +14,7 @@ const USER_ERRORS = new Set(["user_not_found", "users_not_found", "user_not_visi
 
 export const EXPIRY_EXTEND_ACTION = "saf_expiry_extend";
 export const EXPIRY_DEPROVISION_ACTION = "saf_expiry_deprovision";
+export const OUTLOOK_DRAFT_ACTION = "saf_outlook_draft";
 
 export type DmOutcome =
   | "sent"
@@ -191,10 +192,72 @@ export function expiryPromptMessage(input: {
   };
 }
 
+// Outlook on the web opens a new message with the subject and body filled in. The email has no
+// recipient, and no account email or one-time code. The requester fills in the bracketed parts.
+export const OUTLOOK_COMPOSE_URL = "https://outlook.office.com/mail/deeplink/compose";
+// Slack limits a button URL to 3000 characters.
+const MAX_BUTTON_URL_LENGTH = 3000;
+
+export function customerEmailTemplate(tenantLink: string): { subject: string; body: string } {
+  return {
+    subject: "Your SAF Test Drive is ready",
+    body: [
+      "Hi [customer name],",
+      "",
+      "Your SAF Test Drive account is ready.",
+      "",
+      `Tenant: ${tenantLink}`,
+      "Account email: [paste the account email from the Slack message]",
+      "",
+      "To sign in:",
+      "1. Open the tenant link.",
+      "2. Choose Forgot password, then enter your account email.",
+      "3. Enter the one-time code we sent you separately and set your own password.",
+      "",
+      "The code expires after 60 minutes. If it has expired, ask your SE to send a new one.",
+      "",
+      "Thanks,",
+      "[your name]",
+    ].join("\n"),
+  };
+}
+
+export function outlookDraftUrl(tenantLink: string): string {
+  const { subject, body } = customerEmailTemplate(tenantLink);
+  const url = `${OUTLOOK_COMPOSE_URL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  if (url.length > MAX_BUTTON_URL_LENGTH) {
+    throw new Error("The Outlook draft link is too long for a Slack button.");
+  }
+  return url;
+}
+
+// The requester's DM. The button opens an Outlook draft in the browser. Clicking it sends
+// nothing to AgentForge beyond Slack's own interaction event.
+export function testDriveDmMessage(input: { accounts: DmAccount[]; tenantLink: string }): SlackMessage {
+  const text = testDriveDmText(input);
+  return {
+    text,
+    blocks: [
+      { type: "section", text: { type: "mrkdwn", text } },
+      {
+        type: "actions",
+        elements: [
+          {
+            type: "button",
+            action_id: OUTLOOK_DRAFT_ACTION,
+            text: { type: "plain_text", text: "Draft email to customer" },
+            url: outlookDraftUrl(input.tenantLink),
+          },
+        ],
+      },
+    ],
+  };
+}
+
 export async function sendTestDriveDm(input: TestDriveDm, options: SlackDmOptions = {}): Promise<DmResult> {
   return deliverDm(
     input.slackUserId,
-    () => ({ text: testDriveDmText({ accounts: input.accounts, tenantLink: input.tenantLink }) }),
+    () => testDriveDmMessage({ accounts: input.accounts, tenantLink: input.tenantLink }),
     options,
   );
 }

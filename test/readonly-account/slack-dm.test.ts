@@ -5,9 +5,11 @@ import {
   declineDmText,
   expiryAnswerMessage,
   expiryPromptMessage,
+  outlookDraftUrl,
   sendDeclineDm,
   sendTestDriveDm,
   slackUserIdFromNotes,
+  testDriveDmMessage,
   testDriveDmText,
   type TestDriveDm,
 } from "@/lib/readonly-account/slack-dm";
@@ -250,6 +252,37 @@ describe("Test Drive DM text", () => {
     );
     assert.equal(result.status, "sent");
     assert.equal(slack.calls.filter((call) => call.method === "chat.postMessage").length, 1);
+  });
+});
+
+describe("Outlook draft button", () => {
+  it("adds a link button that opens an Outlook draft, not a Slack action", () => {
+    const message = testDriveDmMessage({ accounts: [DM.accounts[0]!], tenantLink: DM.tenantLink });
+    const actions = message.blocks?.find((block) => (block as { type?: string }).type === "actions") as {
+      elements: Array<{ action_id: string; url?: string }>;
+    };
+    assert.equal(actions.elements.length, 1);
+    assert.equal(actions.elements[0]?.action_id, "saf_outlook_draft");
+    assert.match(actions.elements[0]?.url ?? "", /^https:\/\/outlook\.office\.com\/mail\/deeplink\/compose\?/);
+  });
+
+  it("prefills the subject and body with the tenant link and no recipient, account email, or code", () => {
+    const url = new URL(outlookDraftUrl(DM.tenantLink));
+    const subject = url.searchParams.get("subject") ?? "";
+    const body = url.searchParams.get("body") ?? "";
+    assert.equal(url.searchParams.has("to"), false);
+    assert.equal(subject, "Your SAF Test Drive is ready");
+    assert.match(body, new RegExp(DM.tenantLink.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.match(body, /\[customer name\]/);
+    assert.match(body, /\[paste the account email from the Slack message\]/);
+    assert.doesNotMatch(body, /@/);
+    assert.doesNotMatch(body, /\b[a-z]+\.[a-z]+\d{4}\b/);
+    // One-time codes are 6 digits. The draft names the code but never includes one.
+    assert.doesNotMatch(body, /\b\d{6}\b/);
+  });
+
+  it("stays under Slack's button URL limit", () => {
+    assert.ok(outlookDraftUrl(DM.tenantLink).length < 3000);
   });
 });
 
