@@ -23,6 +23,7 @@ import {
   sendTestDriveDm,
   slackUserIdFromNotes,
 } from "@/lib/readonly-account/slack-dm";
+import { SailPointApiError } from "@/lib/saf-poc/sailpoint";
 import { getSafPocStore, type SafPocStore } from "@/lib/saf-poc/storage";
 import {
   activateTestAccount,
@@ -566,7 +567,7 @@ async function advanceJob(
       continue;
     }
     try {
-      slot.resetCode = await passwordResetCode(options.client, signInName(slot));
+      slot.resetCode = await issueResetCode(options.client, slot);
       slot.resetCodeError = "";
       await persistJob(store, job);
     } catch (error) {
@@ -794,7 +795,7 @@ export async function resendAsanaDm(taskGid: string, options: AsanaCallOptions =
       throw new Error("The account is still being set up. Resend the DM after the task is Implemented.");
     }
     for (const slot of allSlots(job)) {
-      slot.resetCode = await passwordResetCode(client, signInName(slot));
+      slot.resetCode = await issueResetCode(client, slot);
       slot.resetCodeError = "";
     }
     job.dmSentAt = undefined;
@@ -978,6 +979,32 @@ function expiryStoreFor(options: AsanaCallOptions): SafPocStore | null {
     return options.expiry;
   }
   return process.env.SAF_POC_TABLE_NAME?.trim() ? getSafPocStore() : null;
+}
+
+// The reset code is issued for the identity's username, and SailPoint answers HTTP 400 ("invalid or
+// disabled") for a name that is not one. The username can be the short id or the email, depending
+// on the tenant's identity profile, so each likely name is tried and the one that works is kept.
+// That name is also what the requester is told to type.
+async function issueResetCode(client: SailClient, slot: AccountSlot): Promise<string> {
+  const candidates = [
+    ...new Set(
+      [signInName(slot), slot.user.id, slot.user.email].map((name) => name.trim()).filter(Boolean),
+    ),
+  ];
+  let lastError: unknown;
+  for (const candidate of candidates) {
+    try {
+      const code = await passwordResetCode(client, candidate);
+      slot.username = candidate;
+      return code;
+    } catch (error) {
+      lastError = error;
+      if (!(error instanceof SailPointApiError) || error.status !== 400) {
+        throw error;
+      }
+    }
+  }
+  throw lastError;
 }
 
 async function passwordResetCode(client: SailClient, userId: string): Promise<string> {

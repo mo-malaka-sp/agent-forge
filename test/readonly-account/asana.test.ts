@@ -841,6 +841,64 @@ INITIAL_PASSWORD: 261856
     assert.ok(calls.some((call) => call.path === "/beta/identities/invite"));
   });
 
+  it("tries the other names when SailPoint rejects the identity's reported username", async () => {
+    const updates: unknown[] = [];
+    const tokenUsers: string[] = [];
+    const { client } = fakeTenant({
+      ...READY_ROUTES,
+      ...WAITING_ACCOUNT,
+      // The identity reports its email as the name, but the real username is the short id.
+      "GET /identities/v1/ident-1": () => ({
+        id: "ident-1",
+        alias: "",
+        name: "luis.stone@example.com",
+        lifecycleState: { stateName: "active" },
+      }),
+      "POST /v2025/generate-password-reset-token/digit": (call: Call) => {
+        const userId = String((call.body as { userId: string }).userId);
+        tokenUsers.push(userId);
+        return userId === "luis.stone"
+          ? { digitToken: "261856" }
+          : { __httpStatus: 400, message: `Identity "${userId}" is invalid or disabled.` };
+      },
+    });
+    const job = waitingJob();
+    const [status] = await tickAsanaAccounts({
+      token: "asana-token",
+      client,
+      store: memoryStore([job]),
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch([], { updates }) as typeof fetch,
+    });
+    assert.equal(status?.done, true);
+    assert.deepEqual(tokenUsers, ["luis.stone@example.com", "luis.stone"]);
+    const fields = (updates[0] as { data: { custom_fields: Record<string, string> } }).data.custom_fields;
+    assert.equal(fields["field-code"], "261856");
+    assert.equal(fields["field-account"], "luis.stone");
+  });
+
+  it("stops at the first reset code error that is not a rejected username", async () => {
+    const tokenUsers: string[] = [];
+    const { client } = fakeTenant({
+      ...READY_ROUTES,
+      ...WAITING_ACCOUNT,
+      "POST /v2025/generate-password-reset-token/digit": (call: Call) => {
+        tokenUsers.push(String((call.body as { userId: string }).userId));
+        return { __httpStatus: 403, message: "Digit token password reset is disabled." };
+      },
+    });
+    await tickAsanaAccounts({
+      token: "asana-token",
+      client,
+      store: memoryStore([waitingJob()]),
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch([], {}) as typeof fetch,
+    });
+    assert.equal(tokenUsers.length, 1);
+  });
+
   it("declines the task and comments when the reset code is refused", async () => {
     const updates: unknown[] = [];
     const stories: unknown[] = [];
