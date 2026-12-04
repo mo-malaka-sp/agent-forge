@@ -1,4 +1,3 @@
-import { SailPointApiError } from "@/lib/saf-poc/sailpoint";
 import type { SafPocStore } from "@/lib/saf-poc/storage";
 
 import { sendExpiryPromptDm, type DmResult, type SlackDmOptions } from "@/lib/readonly-account/slack-dm";
@@ -47,10 +46,6 @@ export type ExpiryRecord = {
 };
 
 export type ExpiryAction = "extend" | "deprovision";
-
-type RequestClient = {
-  request(method: string, path: string, body?: unknown): Promise<unknown>;
-};
 
 export function expiryKey(taskGid: string): string {
   return `${EXPIRY_PREFIX}${taskGid}`;
@@ -168,18 +163,6 @@ export async function sweepTestDriveExpiries(
   return { checked: documents.length, prompted, failed };
 }
 
-// Removes an identity from the tenant. A 404 means it is already gone, which counts as done.
-export async function deprovisionTestDriveIdentity(client: RequestClient, identityId: string): Promise<void> {
-  try {
-    await client.request("DELETE", `/v3/identities/${encodeURIComponent(identityId)}`);
-  } catch (error) {
-    if (error instanceof SailPointApiError && error.status === 404) {
-      return;
-    }
-    throw error;
-  }
-}
-
 export function parseExpiryAction(value: string): { action: ExpiryAction; taskGid: string } | null {
   const match = /^(extend|deprovision):([0-9]{5,20})$/.exec(value.trim());
   if (!match) {
@@ -196,7 +179,8 @@ export async function decideTestDriveExpiry(
   input: { taskGid: string; userId: string; action: ExpiryAction },
   options: {
     now?: Date;
-    deprovision: (identityId: string) => Promise<void>;
+    // Removes the account and identity from the tenant, and throws unless they are really gone.
+    deprovision: (entry: ExpiryAccount) => Promise<void>;
   },
 ): Promise<ExpiryDecisionResult> {
   const now = options.now ?? new Date();
@@ -225,17 +209,15 @@ export async function decideTestDriveExpiry(
       message: `Extended for ${extensionLabel()}, until ${expiresAt.slice(0, 10)}. We will ask again when it expires.`,
     };
   }
-  // An account without its identity cannot be removed here. Say so, rather than mark it removed.
-  const unlinked = record.accounts.find((entry) => !entry.identityId);
+  // With neither an identity id nor a sign-in name there is nothing to find. Say so, rather than
+  // mark it removed.
+  const unlinked = record.accounts.find((entry) => !entry.identityId && !entry.signInName && !entry.account);
   if (unlinked) {
-    return {
-      ok: false,
-      message: `Could not find the SailPoint identity for ${unlinked.account}. Ask an SE to remove it.`,
-    };
+    return { ok: false, message: "Could not find these accounts in SailPoint. Ask an SE to remove them." };
   }
   for (const entry of record.accounts) {
     try {
-      await options.deprovision(entry.identityId as string);
+      await options.deprovision(entry);
     } catch (error) {
       const reason = error instanceof Error ? error.message : "SailPoint did not remove the account.";
       return { ok: false, message: `Could not remove ${entry.account}. ${reason} Try again.` };

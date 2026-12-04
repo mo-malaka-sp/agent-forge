@@ -2,9 +2,9 @@ import { withFeatureTenant } from "@/lib/isc/feature-tenant";
 import { sailPointClientForDesk } from "@/lib/readonly-account/asana-desk";
 import {
   decideTestDriveExpiry,
-  deprovisionTestDriveIdentity,
   parseExpiryAction,
 } from "@/lib/readonly-account/expiry";
+import { removeTestDriveAccount } from "@/lib/readonly-account/tenant";
 import { verifySlackSignature } from "@/lib/readonly-account/slack-signature";
 import { expiryAnswerMessage, OUTLOOK_DRAFT_ACTION } from "@/lib/readonly-account/slack-dm";
 import { getSafPocStore } from "@/lib/saf-poc/storage";
@@ -112,7 +112,11 @@ async function POSTUnscoped(request: Request): Promise<Response> {
       getSafPocStore(),
       { taskGid: parsed.taskGid, userId, action: parsed.action },
       {
-        deprovision: (identityId) => deprovisionTestDriveIdentity(sailPointClientForDesk(), identityId),
+        deprovision: (entry) =>
+          removeTestDriveAccount(sailPointClientForDesk(), {
+            identityId: entry.identityId,
+            accountName: entry.signInName || entry.account,
+          }),
       },
     );
     // A completed answer replaces the prompt, so the buttons are gone and cannot be clicked again.

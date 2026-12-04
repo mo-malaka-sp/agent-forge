@@ -12,6 +12,7 @@ import {
   pickUniqueLeadSeCustomer,
   pickUniqueRequestedUser,
   pickUniqueUser,
+  removeTestDriveAccount,
   roleMembership,
   rolePatch,
   schemaNamesAccountsByEmail,
@@ -854,3 +855,108 @@ describe("IdentityNow password", () => {
   });
 });
 
+
+describe("removing a test drive account", () => {
+  const LIST = (filter: string) => `GET /accounts/v1?filters=sourceId eq "src-td" and ${filter}`;
+  const input = { identityId: "ident-1", accountName: "happy.falcon8754" };
+  const noWait = { sleep: async () => undefined, intervalMs: 0 };
+  const account = { id: "acct-1", nativeIdentity: "happy.falcon8754", identityId: "ident-1", attributes: {} };
+
+  function removalRoutes(state: { accountGone: boolean; identityGone: boolean }, extra: Record<string, Route> = {}) {
+    return {
+      'GET /sources/v1?filters=name eq "TestDriveUsers"': () => [SOURCE],
+      [LIST('identityId eq "ident-1"')]: () => (state.accountGone ? [] : [account]),
+      [LIST('nativeIdentity eq "happy.falcon8754"')]: () => (state.accountGone ? [] : [account]),
+      [LIST('nativeIdentity eq "happy.falcon8754@testmail.identitysoon.com"')]: () => [],
+      "GET /identities/v1/ident-1": () => (state.identityGone ? { __httpStatus: 404 } : { id: "ident-1" }),
+      "DELETE /v3/identities/ident-1": () => {
+        state.identityGone = true;
+        return {};
+      },
+      ...extra,
+    } as Record<string, Route>;
+  }
+
+  it("deletes the TestDriveUsers account as well as the identity, and confirms both are gone", async () => {
+    const state = { accountGone: false, identityGone: false };
+    const { client, calls } = fakeTenant(
+      removalRoutes(state, {
+        "DELETE /accounts/v1/acct-1": () => {
+          state.accountGone = true;
+          return { id: "task-1" };
+        },
+      }),
+    );
+    await removeTestDriveAccount(client, input, noWait);
+    const sequence = calls.filter((call) => call.method === "DELETE").map((call) => call.path);
+    assert.deepEqual(sequence, ["/accounts/v1/acct-1", "/v3/identities/ident-1"]);
+  });
+
+  it("falls back to the asynchronous remove when the source will not delete accounts", async () => {
+    const state = { accountGone: false, identityGone: false };
+    const { client, calls } = fakeTenant(
+      removalRoutes(state, {
+        "DELETE /accounts/v1/acct-1": () => ({ __httpStatus: 400 }),
+        "POST /accounts/v1/acct-1/remove": () => {
+          state.accountGone = true;
+          return { id: "task-2" };
+        },
+      }),
+    );
+    await removeTestDriveAccount(client, input, noWait);
+    assert.ok(calls.some((call) => call.method === "POST" && call.path === "/accounts/v1/acct-1/remove"));
+  });
+
+  it("waits for the delete to finish before it confirms", async () => {
+    const state = { accountGone: false, identityGone: false };
+    let lookups = 0;
+    const { client } = fakeTenant(
+      removalRoutes(state, {
+        "DELETE /accounts/v1/acct-1": () => ({ id: "task-1" }),
+        [LIST('identityId eq "ident-1"')]: () => {
+          lookups += 1;
+          return lookups > 3 ? [] : [account];
+        },
+        [LIST('nativeIdentity eq "happy.falcon8754"')]: () => (lookups > 3 ? [] : [account]),
+      }),
+    );
+    await removeTestDriveAccount(client, input, noWait);
+    assert.ok(lookups > 3);
+  });
+
+  it("reports a failure instead of a removal when the account is still there", async () => {
+    const state = { accountGone: false, identityGone: false };
+    const { client } = fakeTenant(removalRoutes(state, { "DELETE /accounts/v1/acct-1": () => ({ id: "task-1" }) }));
+    await assert.rejects(
+      () => removeTestDriveAccount(client, input, { ...noWait, checks: 2 }),
+      /happy\.falcon8754 is still there/,
+    );
+  });
+
+  it("surfaces SailPoint's refusal to remove the account", async () => {
+    const state = { accountGone: false, identityGone: false };
+    const { client } = fakeTenant(removalRoutes(state, { "DELETE /accounts/v1/acct-1": () => ({ __httpStatus: 500 }) }));
+    await assert.rejects(() => removeTestDriveAccount(client, input, noWait), /500/);
+  });
+
+  it("is a no-op that confirms when everything is already gone", async () => {
+    const { client, calls } = fakeTenant(removalRoutes({ accountGone: true, identityGone: true }));
+    await removeTestDriveAccount(client, input, noWait);
+    assert.equal(calls.filter((call) => call.method === "DELETE" && call.path.startsWith("/accounts")).length, 0);
+  });
+
+  it("finds an account by its sign-in name when the identity id was not saved", async () => {
+    const state = { accountGone: false, identityGone: true };
+    const { client, calls } = fakeTenant(
+      removalRoutes(state, {
+        "DELETE /accounts/v1/acct-1": () => {
+          state.accountGone = true;
+          return { id: "task-1" };
+        },
+      }),
+    );
+    await removeTestDriveAccount(client, { identityId: null, accountName: "happy.falcon8754" }, noWait);
+    assert.ok(calls.some((call) => call.method === "DELETE" && call.path === "/accounts/v1/acct-1"));
+    assert.equal(calls.filter((call) => call.path === "/v3/identities/ident-1").length, 0);
+  });
+});

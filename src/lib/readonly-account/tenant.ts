@@ -709,6 +709,129 @@ export async function findTestAccountByName(client: Client, name: string): Promi
   };
 }
 
+export type RemoveTestAccountInput = { identityId: string | null; accountName: string };
+export type RemoveTestAccountOptions = {
+  sleep?: (ms: number) => Promise<void>;
+  checks?: number;
+  intervalMs?: number;
+};
+
+// The TestDriveUsers account(s) for one test user: the ones correlated to the identity, plus any
+// found by sign-in name (an account that never correlated, or an identity id we do not have).
+async function testDriveSourceAccounts(
+  client: Client,
+  sourceId: string,
+  input: RemoveTestAccountInput,
+): Promise<JsonRecord[]> {
+  const found = new Map<string, JsonRecord>();
+  if (input.identityId) {
+    const correlated = await list(
+      client,
+      filtered("/accounts/v1", `sourceId eq ${quoted(sourceId)} and identityId eq ${quoted(input.identityId)}`),
+    );
+    for (const account of correlated) {
+      found.set(text(account.id), account);
+    }
+  }
+  for (const candidate of accountNameCandidates(input.accountName)) {
+    const named = await list(
+      client,
+      filtered("/accounts/v1", `sourceId eq ${quoted(sourceId)} and nativeIdentity eq ${quoted(candidate)}`),
+    );
+    for (const account of named) {
+      if (accountIsUser(account, candidate)) {
+        found.set(text(account.id), account);
+      }
+    }
+  }
+  return [...found.values()].filter((account) => text(account.id));
+}
+
+// Deleting the identity alone leaves its TestDriveUsers account behind, and the authoritative source
+// brings the identity back. So the account goes first. A source that refuses a delete gets SailPoint's
+// asynchronous remove instead. Both are tasks, so the caller confirms the result afterwards.
+async function deleteSourceAccount(client: Client, accountId: string): Promise<void> {
+  const path = `/accounts/v1/${encodeURIComponent(accountId)}`;
+  try {
+    await client.request("DELETE", path);
+    return;
+  } catch (error) {
+    if (!(error instanceof SailPointApiError)) {
+      throw error;
+    }
+    if (error.status === 404) {
+      return;
+    }
+    if (![400, 403, 405].includes(error.status)) {
+      throw error;
+    }
+  }
+  try {
+    await client.request("POST", `${path}/remove`);
+  } catch (error) {
+    if (!(error instanceof SailPointApiError && error.status === 404)) {
+      throw error;
+    }
+  }
+}
+
+async function identityStillExists(client: Client, identityId: string): Promise<boolean> {
+  try {
+    await client.request("GET", `/identities/v1/${encodeURIComponent(identityId)}`);
+    return true;
+  } catch (error) {
+    if (error instanceof SailPointApiError && error.status === 404) {
+      return false;
+    }
+    throw error;
+  }
+}
+
+// Removes a Test Drive user from the tenant and confirms it is gone. Throws, with the reason, when
+// SailPoint rejects a delete or when the account or identity is still there after the checks, so the
+// caller never reports a removal that did not happen. Safe to repeat: nothing left means done.
+export async function removeTestDriveAccount(
+  client: Client,
+  input: RemoveTestAccountInput,
+  options: RemoveTestAccountOptions = {},
+): Promise<void> {
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const checks = options.checks ?? 4;
+  const intervalMs = options.intervalMs ?? 2000;
+  const sourceId = text((await findSource(client, TESTDRIVE_SOURCE_NAME)).id);
+
+  for (const account of await testDriveSourceAccounts(client, sourceId, input)) {
+    await deleteSourceAccount(client, text(account.id));
+  }
+  // Best effort: removing the authoritative account usually removes the identity too. The checks
+  // below decide whether it worked.
+  let identityError = "";
+  if (input.identityId) {
+    try {
+      await client.request("DELETE", `/v3/identities/${encodeURIComponent(input.identityId)}`);
+    } catch (error) {
+      if (!(error instanceof SailPointApiError && error.status === 404)) {
+        identityError = error instanceof Error ? error.message : "unknown error";
+      }
+    }
+  }
+
+  for (let check = 1; check <= checks; check += 1) {
+    const accountsLeft = (await testDriveSourceAccounts(client, sourceId, input)).length;
+    const identityLeft = input.identityId ? await identityStillExists(client, input.identityId) : false;
+    if (accountsLeft === 0 && !identityLeft) {
+      return;
+    }
+    if (check < checks) {
+      await sleep(intervalMs);
+    }
+  }
+  throw new Error(
+    `SailPoint accepted the removal, but ${input.accountName} is still there. It can take a minute to finish.` +
+      (identityError ? ` Identity delete said: ${identityError}` : ""),
+  );
+}
+
 async function resolveRefs(client: Client): Promise<TenantRefs> {
   const chosen = await chooseAccountSource(client);
   const sourceId = text(chosen.source.id);

@@ -4,7 +4,6 @@ import { describe, it } from "node:test";
 import {
   addBusinessDays,
   decideTestDriveExpiry,
-  deprovisionTestDriveIdentity,
   EXPIRY_PREFIX,
   expiryKey,
   expiryTestMinutes,
@@ -14,7 +13,6 @@ import {
   sweepTestDriveExpiries,
   type ExpiryRecord,
 } from "@/lib/readonly-account/expiry";
-import { SailPointApiError } from "@/lib/saf-poc/sailpoint";
 import type { SafPocStore, StoredDocument } from "@/lib/saf-poc/storage";
 
 // Tuesday 1 Dec 2026, the day the feedback was agreed.
@@ -229,8 +227,8 @@ describe("Expiry answers", () => {
       { taskGid: TASK, userId: REQUESTER, action: "deprovision" },
       {
         now: new Date("2026-12-15T11:00:00.000Z"),
-        deprovision: async (identityId) => {
-          removed.push(identityId);
+        deprovision: async (entry) => {
+          removed.push(entry.identityId ?? "");
         },
       },
     );
@@ -275,13 +273,35 @@ describe("Expiry answers", () => {
     assert.equal(stored(store).removedAt, undefined);
   });
 
-  it("does not mark an account removed when its SailPoint identity is unknown", async () => {
+  it("removes an account by its sign-in name when its identity id is unknown", async () => {
     const store = memorySafStore();
     await recordTestDriveAccounts(store, {
       taskGid: TASK,
       slackUserId: REQUESTER,
       createdAt: CREATED,
-      accounts: [{ account: "happy.panda2222@testmail.identitysoon.com", signInName: "happy.panda2222@testmail.identitysoon.com", identityId: null }],
+      accounts: [{ account: "happy.panda2222", signInName: "happy.panda2222", identityId: null }],
+    });
+    const received: Array<{ identityId: string | null; signInName: string }> = [];
+    const result = await decideTestDriveExpiry(
+      store,
+      { taskGid: TASK, userId: REQUESTER, action: "deprovision" },
+      {
+        deprovision: async (entry) => {
+          received.push({ identityId: entry.identityId, signInName: entry.signInName });
+        },
+      },
+    );
+    assert.equal(result.ok, true);
+    assert.deepEqual(received, [{ identityId: null, signInName: "happy.panda2222" }]);
+  });
+
+  it("does not mark an account removed when there is nothing to look it up by", async () => {
+    const store = memorySafStore();
+    await recordTestDriveAccounts(store, {
+      taskGid: TASK,
+      slackUserId: REQUESTER,
+      createdAt: CREATED,
+      accounts: [{ account: "", signInName: "", identityId: null }],
     });
     let removed = 0;
     const result = await decideTestDriveExpiry(
@@ -294,7 +314,7 @@ describe("Expiry answers", () => {
       },
     );
     assert.equal(result.ok, false);
-    assert.match(result.message, /Could not find the SailPoint identity/);
+    assert.match(result.message, /Could not find these accounts/);
     assert.equal(removed, 0);
     assert.equal(stored(store).removedAt, undefined);
   });
@@ -319,33 +339,7 @@ describe("Expiry answers", () => {
   });
 });
 
-describe("Removing an identity", () => {
-  it("treats an identity that is already gone as removed", async () => {
-    await deprovisionTestDriveIdentity(
-      {
-        request: async () => {
-          throw new SailPointApiError(404, "{}", "DELETE /v3/identities/id-1");
-        },
-      },
-      "id-1",
-    );
-  });
-
-  it("surfaces other SailPoint errors", async () => {
-    await assert.rejects(
-      () =>
-        deprovisionTestDriveIdentity(
-          {
-            request: async () => {
-              throw new SailPointApiError(500, "{}", "DELETE /v3/identities/id-1");
-            },
-          },
-          "id-1",
-        ),
-      SailPointApiError,
-    );
-  });
-
+describe("Expiry keys", () => {
   it("uses the expiry prefix for keys", () => {
     assert.equal(expiryKey(TASK), `${EXPIRY_PREFIX}${TASK}`);
   });
