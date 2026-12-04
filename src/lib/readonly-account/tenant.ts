@@ -787,26 +787,33 @@ async function identityStillExists(client: Client, identityId: string): Promise<
   }
 }
 
-// Removes a Test Drive user from the tenant and confirms it is gone. Throws, with the reason, when
-// SailPoint rejects a delete or when the account or identity is still there after the checks, so the
-// caller never reports a removal that did not happen. Safe to repeat: nothing left means done.
+export type RemoveTestAccountOutcome = "removed" | "not-found";
+
+// Removes a Test Drive user from the tenant and confirms it is gone. Returns "not-found" when neither
+// the account nor the identity exists, so nothing is reported as removed that was never there. Throws,
+// with the reason, when SailPoint rejects a delete or when something is still there after the checks.
 export async function removeTestDriveAccount(
   client: Client,
   input: RemoveTestAccountInput,
   options: RemoveTestAccountOptions = {},
-): Promise<void> {
+): Promise<RemoveTestAccountOutcome> {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const checks = options.checks ?? 4;
   const intervalMs = options.intervalMs ?? 2000;
   const sourceId = text((await findSource(client, TESTDRIVE_SOURCE_NAME)).id);
 
-  for (const account of await testDriveSourceAccounts(client, sourceId, input)) {
+  const accounts = await testDriveSourceAccounts(client, sourceId, input);
+  const identityFound = input.identityId ? await identityStillExists(client, input.identityId) : false;
+  if (accounts.length === 0 && !identityFound) {
+    return "not-found";
+  }
+  for (const account of accounts) {
     await deleteSourceAccount(client, text(account.id));
   }
   // Best effort: removing the authoritative account usually removes the identity too. The checks
   // below decide whether it worked.
   let identityError = "";
-  if (input.identityId) {
+  if (input.identityId && identityFound) {
     try {
       await client.request("DELETE", `/v3/identities/${encodeURIComponent(input.identityId)}`);
     } catch (error) {
@@ -820,7 +827,7 @@ export async function removeTestDriveAccount(
     const accountsLeft = (await testDriveSourceAccounts(client, sourceId, input)).length;
     const identityLeft = input.identityId ? await identityStillExists(client, input.identityId) : false;
     if (accountsLeft === 0 && !identityLeft) {
-      return;
+      return "removed";
     }
     if (check < checks) {
       await sleep(intervalMs);

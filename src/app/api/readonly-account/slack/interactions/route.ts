@@ -1,13 +1,14 @@
-import { after } from "next/server";
 import { withFeatureTenant } from "@/lib/isc/feature-tenant";
-import { sailPointClientForDesk } from "@/lib/readonly-account/asana-desk";
 import {
-  decideTestDriveExpiry,
   parseExpiryAction,
+  requestTestDriveAnswer,
+  type ExpiryDecisionResult,
 } from "@/lib/readonly-account/expiry";
-import { removeTestDriveAccount } from "@/lib/readonly-account/tenant";
 import { verifySlackSignature } from "@/lib/readonly-account/slack-signature";
-import { expiryAnswerMessage, OUTLOOK_DRAFT_ACTION } from "@/lib/readonly-account/slack-dm";
+import {
+  OUTLOOK_DRAFT_ACTION,
+  replyToResponseUrl,
+} from "@/lib/readonly-account/slack-dm";
 import { getSafPocStore } from "@/lib/saf-poc/storage";
 
 export const runtime = "nodejs";
@@ -38,37 +39,6 @@ function parsePayload(body: string): SlackPayload | null {
   }
 }
 
-async function replyToSlack(
-  responseUrl: string | undefined,
-  message: { text: string; blocks?: unknown[] },
-  replace: boolean,
-) {
-  if (!responseUrl || !responseUrl.startsWith("https://hooks.slack.com/")) {
-    return;
-  }
-  try {
-    await fetch(responseUrl, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        response_type: "ephemeral",
-        replace_original: replace,
-        text: message.text,
-        ...(message.blocks ? { blocks: message.blocks } : {}),
-      }),
-      signal: AbortSignal.timeout(8000),
-    });
-  } catch (error) {
-    console.error(
-      JSON.stringify({
-        timestamp: new Date().toISOString(),
-        kind: "expiry-reply",
-        error: error instanceof Error ? error.message : "unknown_error",
-      }),
-    );
-  }
-}
-
 // The original prompt with its buttons removed and a short note added.
 function withoutButtons(message: SlackMessage, note: string) {
   return {
@@ -79,75 +49,6 @@ function withoutButtons(message: SlackMessage, note: string) {
     ],
   };
 }
-
-type ExpiryAnswerInput = {
-  responseUrl?: string;
-  original?: SlackMessage;
-  taskGid: string;
-  userId: string;
-  action: "extend" | "deprovision";
-};
-
-// Restores the prompt, with its buttons, after a failed answer so the requester can retry.
-async function restorePrompt(input: ExpiryAnswerInput, message: string) {
-  if (input.original?.text && input.original.blocks) {
-    await replyToSlack(input.responseUrl, { text: input.original.text, blocks: input.original.blocks }, true);
-  }
-  await replyToSlack(input.responseUrl, { text: message }, false);
-}
-
-// Runs the requester's answer. Removing accounts takes longer than Slack allows for a response, so
-// this runs after the response is sent, and the result is posted to the prompt's response_url.
-async function answerExpiry(input: ExpiryAnswerInput) {
-  const { responseUrl, original, taskGid, userId, action } = input;
-  // Hide the buttons while the answer runs, so a second click cannot start another removal.
-  if (original?.text && original.blocks) {
-    await replyToSlack(responseUrl, withoutButtons(original, "Working on it…"), true);
-  }
-  try {
-    const result = await decideTestDriveExpiry(
-      getSafPocStore(),
-      { taskGid, userId, action },
-      {
-        deprovision: (entry) =>
-          removeTestDriveAccount(sailPointClientForDesk(), {
-            identityId: entry.identityId,
-            accountName: entry.signInName || entry.account,
-          }),
-      },
-    );
-    if (result.ok) {
-      // A completed answer replaces the prompt, so the buttons are gone and cannot be clicked again.
-      const record = await getSafPocStore().get<{ accounts: Array<{ account: string }> }>(
-        `READONLY_EXPIRY#${taskGid}`,
-      );
-      await replyToSlack(
-        responseUrl,
-        expiryAnswerMessage({
-          slackUserId: userId,
-          accounts: record?.accounts.map((entry) => entry.account) ?? [],
-          message: result.message,
-        }),
-        true,
-      );
-      return;
-    }
-    await restorePrompt(input, result.message);
-  } catch (error) {
-    console.error(
-      JSON.stringify({
-        timestamp: new Date().toISOString(),
-        kind: "expiry-decision",
-        taskGid,
-        error: error instanceof Error ? error.message : "unknown_error",
-      }),
-    );
-    await restorePrompt(input, "Something went wrong. Try the button again.");
-  }
-}
-
-// Keeps the request's tenant context for the background work, so SailPoint calls still have credentials.
-const answerExpiryForTenant = withFeatureTenant("test-drive", answerExpiry);
 
 async function POSTUnscoped(request: Request): Promise<Response> {
   const body = await request.text();
@@ -165,12 +66,12 @@ async function POSTUnscoped(request: Request): Promise<Response> {
     return new Response(null, { status: 200 });
   }
   const action = payload.actions?.[0];
+  const original = payload.message;
   if (action?.action_id === OUTLOOK_DRAFT_ACTION) {
     // The link already opened in the requester's browser. Replace the DM without the button so it
     // cannot be used twice. The message text and codes are kept exactly as Slack sent them.
-    const original = payload.message;
     if (original?.text && original.blocks) {
-      await replyToSlack(payload.response_url, withoutButtons(original, "Email draft opened."), true);
+      await replyToResponseUrl(payload.response_url, withoutButtons(original, "Email draft opened."), true);
     }
     return new Response(null, { status: 200 });
   }
@@ -179,16 +80,36 @@ async function POSTUnscoped(request: Request): Promise<Response> {
   if (!parsed || !SLACK_USER_ID.test(userId)) {
     return new Response(null, { status: 200 });
   }
-  // Slack gives an interaction 3 seconds to get a response, and removing accounts takes longer.
-  // Acknowledge now; the answer runs after the response is sent.
-  const input: ExpiryAnswerInput = {
-    responseUrl: payload.response_url,
-    original: payload.message,
-    taskGid: parsed.taskGid,
-    userId,
-    action: parsed.action,
-  };
-  after(() => answerExpiryForTenant(input));
+
+  // This only saves the answer. The scheduled tick carries it out and posts the result, because
+  // removing accounts takes longer than Slack allows for a response. Keeping this quick is what
+  // stops Slack showing a timeout error.
+  let queued: ExpiryDecisionResult;
+  try {
+    queued = await requestTestDriveAnswer(getSafPocStore(), {
+      taskGid: parsed.taskGid,
+      userId,
+      action: parsed.action,
+      responseUrl: payload.response_url,
+      prompt: original?.text && original.blocks ? { text: original.text, blocks: original.blocks } : undefined,
+    });
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        kind: "expiry-request",
+        taskGid: parsed.taskGid,
+        error: error instanceof Error ? error.message : "unknown_error",
+      }),
+    );
+    queued = { ok: false, message: "Something went wrong. Try the button again." };
+  }
+  if (queued.ok && original?.text && original.blocks) {
+    // Hide the buttons while the answer runs, so a second click cannot start another removal.
+    await replyToResponseUrl(payload.response_url, withoutButtons(original, queued.message), true);
+  } else {
+    await replyToResponseUrl(payload.response_url, { text: queued.message }, false);
+  }
   return new Response(null, { status: 200 });
 }
 

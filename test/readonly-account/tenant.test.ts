@@ -939,10 +939,30 @@ describe("removing a test drive account", () => {
     await assert.rejects(() => removeTestDriveAccount(client, input, noWait), /500/);
   });
 
-  it("is a no-op that confirms when everything is already gone", async () => {
+  it("reports not-found, and removes nothing, when neither the account nor the identity exists", async () => {
     const { client, calls } = fakeTenant(removalRoutes({ accountGone: true, identityGone: true }));
-    await removeTestDriveAccount(client, input, noWait);
-    assert.equal(calls.filter((call) => call.method === "DELETE" && call.path.startsWith("/accounts")).length, 0);
+    assert.equal(await removeTestDriveAccount(client, input, noWait), "not-found");
+    assert.equal(calls.filter((call) => call.method === "DELETE").length, 0);
+  });
+
+  it("reports removed only after the account and identity are confirmed gone", async () => {
+    const state = { accountGone: false, identityGone: false };
+    const { client } = fakeTenant(
+      removalRoutes(state, {
+        "DELETE /accounts/v1/acct-1": () => {
+          state.accountGone = true;
+          return { id: "task-1" };
+        },
+      }),
+    );
+    assert.equal(await removeTestDriveAccount(client, input, noWait), "removed");
+  });
+
+  it("still removes the identity when its account is already gone", async () => {
+    const state = { accountGone: true, identityGone: false };
+    const { client, calls } = fakeTenant(removalRoutes(state));
+    assert.equal(await removeTestDriveAccount(client, input, noWait), "removed");
+    assert.ok(calls.some((call) => call.method === "DELETE" && call.path === "/v3/identities/ident-1"));
   });
 
   it("finds an account by its sign-in name when the identity id was not saved", async () => {

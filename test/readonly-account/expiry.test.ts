@@ -7,9 +7,11 @@ import {
   EXPIRY_PREFIX,
   expiryKey,
   expiryTestMinutes,
+  finishTestDriveAnswers,
   nextExpiry,
   parseExpiryAction,
   recordTestDriveAccounts,
+  requestTestDriveAnswer,
   sweepTestDriveExpiries,
   type ExpiryRecord,
 } from "@/lib/readonly-account/expiry";
@@ -342,5 +344,197 @@ describe("Expiry answers", () => {
 describe("Expiry keys", () => {
   it("uses the expiry prefix for keys", () => {
     assert.equal(expiryKey(TASK), `${EXPIRY_PREFIX}${TASK}`);
+  });
+});
+
+describe("Saved expiry answers", () => {
+  const PROMPT = { text: "Your SAF Test Drive account reached 10 business days.", blocks: [{ type: "section" }] };
+  const LATER = new Date("2026-12-15T11:00:00.000Z");
+
+  type Reply = { url: string | undefined; text: string; replace: boolean };
+  function recorder() {
+    const replies: Reply[] = [];
+    return {
+      replies,
+      reply: async (url: string | undefined, message: { text: string }, replace: boolean) => {
+        replies.push({ url, text: message.text, replace });
+      },
+    };
+  }
+
+  it("saves the answer without removing anything", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const result = await requestTestDriveAnswer(store, {
+      taskGid: TASK,
+      userId: REQUESTER,
+      action: "deprovision",
+      responseUrl: "https://hooks.slack.com/actions/x",
+      prompt: PROMPT,
+    });
+    assert.equal(result.ok, true);
+    assert.equal(stored(store).answer?.action, "deprovision");
+    assert.equal(stored(store).answer?.attempts, 0);
+    assert.equal(stored(store).removedAt, undefined);
+  });
+
+  it("refuses an answer from anyone other than the requester, and a second answer while one is pending", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const other = await requestTestDriveAnswer(store, { taskGid: TASK, userId: "U0OTHERPERS", action: "extend" });
+    assert.match(other.message, /Only the requester/);
+    await requestTestDriveAnswer(store, { taskGid: TASK, userId: REQUESTER, action: "extend" });
+    const again = await requestTestDriveAnswer(store, { taskGid: TASK, userId: REQUESTER, action: "deprovision" });
+    assert.equal(again.ok, false);
+    assert.equal(stored(store).answer?.action, "extend");
+  });
+
+  it("carries out a saved removal, then posts the result over the prompt", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    await requestTestDriveAnswer(store, {
+      taskGid: TASK,
+      userId: REQUESTER,
+      action: "deprovision",
+      responseUrl: "https://hooks.slack.com/actions/x",
+      prompt: PROMPT,
+    });
+    const removed: string[] = [];
+    const { replies, reply } = recorder();
+    const summary = await finishTestDriveAnswers(store, {
+      now: LATER,
+      deprovision: async (entry) => {
+        removed.push(entry.identityId ?? "");
+      },
+      reply,
+    });
+    assert.deepEqual(summary, { checked: 1, finished: 1, failed: 0 });
+    assert.deepEqual(removed, ["id-1", "id-2"]);
+    assert.equal(stored(store).removedAt, "2026-12-15T11:00:00.000Z");
+    assert.equal(stored(store).answer, undefined);
+    assert.equal(replies.length, 1);
+    assert.equal(replies[0].replace, true);
+    assert.match(replies[0].text, /Removed/);
+  });
+
+  it("carries out a saved extension", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    await requestTestDriveAnswer(store, { taskGid: TASK, userId: REQUESTER, action: "extend", prompt: PROMPT });
+    const { replies, reply } = recorder();
+    await finishTestDriveAnswers(store, {
+      now: LATER,
+      deprovision: async () => assert.fail("an extension must not remove"),
+      reply,
+    });
+    assert.equal(stored(store).answer, undefined);
+    assert.equal(stored(store).removedAt, undefined);
+    assert.match(replies[0].text, /Extended/);
+  });
+
+  it("puts the prompt back with its buttons when the removal fails, so it can be retried", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    await requestTestDriveAnswer(store, {
+      taskGid: TASK,
+      userId: REQUESTER,
+      action: "deprovision",
+      responseUrl: "https://hooks.slack.com/actions/x",
+      prompt: PROMPT,
+    });
+    const { replies, reply } = recorder();
+    const summary = await finishTestDriveAnswers(store, {
+      now: LATER,
+      deprovision: async () => {
+        throw new Error("SailPoint is busy.");
+      },
+      reply,
+    });
+    assert.deepEqual(summary, { checked: 1, finished: 0, failed: 1 });
+    assert.equal(stored(store).answer, undefined);
+    assert.equal(stored(store).removedAt, undefined);
+    assert.deepEqual(replies[0], { url: "https://hooks.slack.com/actions/x", text: PROMPT.text, replace: true });
+    assert.equal(replies[1].replace, false);
+    assert.match(replies[1].text, /SailPoint is busy/);
+  });
+
+  it("leaves a fresh claim to the run that holds it, and takes over a stale one", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    await requestTestDriveAnswer(store, { taskGid: TASK, userId: REQUESTER, action: "deprovision" });
+    const record = stored(store);
+    const claimedAt = "2026-12-15T10:59:00.000Z";
+    await store.put(expiryKey(TASK), { ...record, answer: { ...record.answer!, startedAt: claimedAt, attempts: 1 } });
+
+    let removed = 0;
+    const { reply } = recorder();
+    const deprovision = async () => {
+      removed += 1;
+    };
+    const fresh = await finishTestDriveAnswers(store, { now: LATER, deprovision, reply });
+    assert.equal(fresh.checked, 0);
+    assert.equal(removed, 0);
+
+    const stale = await finishTestDriveAnswers(store, {
+      now: new Date("2026-12-15T11:10:00.000Z"),
+      deprovision,
+      reply,
+    });
+    assert.equal(stale.finished, 1);
+    assert.equal(removed, 2);
+  });
+
+  it("gives up after repeated attempts instead of retrying forever", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    await requestTestDriveAnswer(store, { taskGid: TASK, userId: REQUESTER, action: "deprovision", prompt: PROMPT });
+    const record = stored(store);
+    await store.put(expiryKey(TASK), { ...record, answer: { ...record.answer!, attempts: 3 } });
+    const { replies, reply } = recorder();
+    let removed = 0;
+    const summary = await finishTestDriveAnswers(store, {
+      now: LATER,
+      deprovision: async () => {
+        removed += 1;
+      },
+      reply,
+    });
+    assert.deepEqual(summary, { checked: 1, finished: 0, failed: 1 });
+    assert.equal(removed, 0);
+    assert.equal(stored(store).answer, undefined);
+    assert.match(replies[replies.length - 1].text, /Could not finish/);
+  });
+});
+
+describe("Removing when SailPoint has nothing to remove", () => {
+  it("does not report removal when every account was not found", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const result = await decideTestDriveExpiry(
+      store,
+      { taskGid: TASK, userId: REQUESTER, action: "deprovision" },
+      { now: new Date("2026-12-15T11:00:00.000Z"), deprovision: async () => "not-found" },
+    );
+    assert.equal(result.ok, false);
+    assert.match(result.message, /Could not find .*nothing was removed/);
+    assert.doesNotMatch(result.message, /will not sign in again/);
+    assert.equal(stored(store).removedAt, undefined);
+  });
+
+  it("names the accounts it could not find when others were removed", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const result = await decideTestDriveExpiry(
+      store,
+      { taskGid: TASK, userId: REQUESTER, action: "deprovision" },
+      {
+        now: new Date("2026-12-15T11:00:00.000Z"),
+        deprovision: async (entry) => (entry.identityId === "id-2" ? "not-found" : "removed"),
+      },
+    );
+    assert.equal(result.ok, true);
+    assert.match(result.message, /^Removed `happy\.panda2222@testmail\.identitysoon\.com`\. The account will not sign in again\./);
+    assert.match(result.message, /Could not find `brave\.otter3333@testmail\.identitysoon\.com` in SailPoint\./);
+    assert.equal(stored(store).removedAt, "2026-12-15T11:00:00.000Z");
   });
 });

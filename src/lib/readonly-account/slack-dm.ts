@@ -502,3 +502,36 @@ async function callSlack(
 function defaultSleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
+
+// Posts to a Slack response_url, which replaces the message it came from (replace) or adds an
+// ephemeral one. Failures are logged rather than thrown, so one failed post does not stop the rest.
+export async function replyToResponseUrl(
+  responseUrl: string | undefined,
+  message: { text: string; blocks?: unknown[] },
+  replace: boolean,
+): Promise<void> {
+  if (!responseUrl || !responseUrl.startsWith("https://hooks.slack.com/")) {
+    return;
+  }
+  try {
+    await fetch(responseUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        response_type: "ephemeral",
+        replace_original: replace,
+        text: message.text,
+        ...(message.blocks ? { blocks: message.blocks } : {}),
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        kind: "expiry-reply",
+        error: error instanceof Error ? error.message : "unknown_error",
+      }),
+    );
+  }
+}

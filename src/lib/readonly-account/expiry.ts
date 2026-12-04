@@ -1,6 +1,11 @@
 import type { SafPocStore } from "@/lib/saf-poc/storage";
 
-import { sendExpiryPromptDm, type DmResult, type SlackDmOptions } from "@/lib/readonly-account/slack-dm";
+import {
+  expiryAnswerMessage,
+  sendExpiryPromptDm,
+  type DmResult,
+  type SlackDmOptions,
+} from "@/lib/readonly-account/slack-dm";
 
 // Test Drive accounts expire 10 business days after they are created. The requester is asked
 // to extend (another 10 business days) or deprovision. Nothing is removed without an answer.
@@ -43,6 +48,19 @@ export type ExpiryRecord = {
   accounts: ExpiryAccount[];
   promptedAt?: string;
   removedAt?: string;
+  // The requester's answer, saved by the button click and carried out by the scheduled tick.
+  answer?: PendingAnswer;
+};
+
+// A requester's answer that has not been carried out yet. The Slack click only saves it, because
+// removing accounts can take longer than Slack allows for a response.
+export type PendingAnswer = {
+  action: ExpiryAction;
+  requestedAt: string;
+  responseUrl?: string;
+  prompt?: { text: string; blocks: unknown[] };
+  startedAt?: string;
+  attempts: number;
 };
 
 export type ExpiryAction = "extend" | "deprovision";
@@ -173,6 +191,13 @@ export function parseExpiryAction(value: string): { action: ExpiryAction; taskGi
 
 export type ExpiryDecisionResult = { ok: boolean; message: string };
 
+// What the removal found. "not-found" means SailPoint had neither the account nor the identity.
+export type DeprovisionOutcome = "removed" | "not-found";
+
+function quotedList(names: string[]): string {
+  return names.map((name) => `\`${name}\``).join(", ");
+}
+
 // Applies the requester's answer. Only the Slack user the record was sent to may answer.
 export async function decideTestDriveExpiry(
   store: SafPocStore,
@@ -180,7 +205,7 @@ export async function decideTestDriveExpiry(
   options: {
     now?: Date;
     // Removes the account and identity from the tenant, and throws unless they are really gone.
-    deprovision: (entry: ExpiryAccount) => Promise<void>;
+    deprovision: (entry: ExpiryAccount) => Promise<DeprovisionOutcome | void>;
   },
 ): Promise<ExpiryDecisionResult> {
   const now = options.now ?? new Date();
@@ -215,15 +240,163 @@ export async function decideTestDriveExpiry(
   if (unlinked) {
     return { ok: false, message: "Could not find these accounts in SailPoint. Ask an SE to remove them." };
   }
+  const removed: string[] = [];
+  const missing: string[] = [];
   for (const entry of record.accounts) {
     try {
-      await options.deprovision(entry);
+      const outcome = await options.deprovision(entry);
+      (outcome === "not-found" ? missing : removed).push(entry.account);
     } catch (error) {
       const reason = error instanceof Error ? error.message : "SailPoint did not remove the account.";
-      return { ok: false, message: `Could not remove ${entry.account}. ${reason} Try again.` };
+      const done = removed.length > 0 ? `Removed ${quotedList(removed)}. ` : "";
+      return { ok: false, message: `${done}Could not remove ${entry.account}. ${reason} Try again.` };
     }
   }
+  if (removed.length === 0) {
+    // Nothing matched in SailPoint. Say so, rather than tell the requester an account was removed.
+    return {
+      ok: false,
+      message: `Could not find ${quotedList(missing)} in SailPoint, so nothing was removed. It may already be gone, or the request may name the wrong account. Ask an SE to check.`,
+    };
+  }
   await store.put<ExpiryRecord>(key, { ...record, removedAt: now.toISOString() });
-  const names = record.accounts.map((entry) => `\`${entry.account}\``).join(", ");
-  return { ok: true, message: `Removed ${names}. The account${record.accounts.length > 1 ? "s" : ""} will not sign in again.` };
+  const plural = removed.length > 1 ? "s" : "";
+  const note = missing.length > 0 ? ` Could not find ${quotedList(missing)} in SailPoint.` : "";
+  return {
+    ok: true,
+    message: `Removed ${quotedList(removed)}. The account${plural} will not sign in again.${note}`,
+  };
+}
+
+// A claimed answer that has not finished after this long is treated as abandoned and tried again.
+const ANSWER_CLAIM_MS = 5 * 60 * 1000;
+const ANSWER_MAX_ATTEMPTS = 3;
+
+export type AnswerReply = (
+  responseUrl: string | undefined,
+  message: { text: string; blocks?: unknown[] },
+  replace: boolean,
+) => Promise<void>;
+
+// Saves the requester's answer for the scheduled tick to carry out. Only the requester can answer.
+export async function requestTestDriveAnswer(
+  store: SafPocStore,
+  input: {
+    taskGid: string;
+    userId: string;
+    action: ExpiryAction;
+    responseUrl?: string;
+    prompt?: PendingAnswer["prompt"];
+  },
+  now: Date = new Date(),
+): Promise<ExpiryDecisionResult> {
+  const key = expiryKey(input.taskGid);
+  const record = await store.get<ExpiryRecord>(key);
+  if (!record) {
+    return { ok: false, message: "This Test Drive request was not found." };
+  }
+  if (record.slackUserId !== input.userId) {
+    return { ok: false, message: "Only the requester can answer this request." };
+  }
+  if (record.removedAt) {
+    return { ok: false, message: "These Test Drive accounts were already removed." };
+  }
+  if (record.answer) {
+    return { ok: false, message: "Already working on this request." };
+  }
+  const answer: PendingAnswer = {
+    action: input.action,
+    requestedAt: now.toISOString(),
+    attempts: 0,
+    // DynamoDB rejects undefined, so optional fields are left out rather than set to undefined.
+    ...(input.responseUrl ? { responseUrl: input.responseUrl } : {}),
+    ...(input.prompt ? { prompt: input.prompt } : {}),
+  };
+  await store.put<ExpiryRecord>(key, { ...record, answer });
+  return { ok: true, message: "Working on it…" };
+}
+
+// Carries out saved answers. Runs from the scheduled tick, which can run on any instance, so each
+// answer is claimed first and a claim that is still fresh is left for the run that holds it.
+export async function finishTestDriveAnswers(
+  store: SafPocStore,
+  options: {
+    now?: Date;
+    deprovision: (entry: ExpiryAccount) => Promise<DeprovisionOutcome | void>;
+    reply: AnswerReply;
+  },
+): Promise<{ checked: number; finished: number; failed: number }> {
+  const now = options.now ?? new Date();
+  const documents = await store.list<ExpiryRecord>(EXPIRY_PREFIX);
+  let checked = 0;
+  let finished = 0;
+  let failed = 0;
+  for (const document of documents) {
+    const record = document.value;
+    const answer = record?.answer;
+    if (!record || !answer) {
+      continue;
+    }
+    if (answer.startedAt && now.getTime() - Date.parse(answer.startedAt) < ANSWER_CLAIM_MS) {
+      continue;
+    }
+    checked += 1;
+    const key = expiryKey(record.taskGid);
+    const claimed: PendingAnswer = {
+      ...answer,
+      startedAt: now.toISOString(),
+      attempts: answer.attempts + 1,
+    };
+    await store.put<ExpiryRecord>(key, { ...record, answer: claimed });
+
+    let result: ExpiryDecisionResult;
+    if (claimed.attempts > ANSWER_MAX_ATTEMPTS) {
+      result = { ok: false, message: "Could not finish. Try the button again." };
+    } else {
+      try {
+        result = await decideTestDriveExpiry(
+          store,
+          { taskGid: record.taskGid, userId: record.slackUserId, action: claimed.action },
+          { now, deprovision: options.deprovision },
+        );
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            timestamp: now.toISOString(),
+            kind: "expiry-answer",
+            taskGid: record.taskGid,
+            error: error instanceof Error ? error.message : "unknown_error",
+          }),
+        );
+        result = { ok: false, message: "Something went wrong. Try the button again." };
+      }
+    }
+
+    // Clear the answer whatever happened, so the record is not picked up again.
+    const latest = (await store.get<ExpiryRecord>(key)) ?? record;
+    const { answer: _answer, ...rest } = latest;
+    void _answer;
+    await store.put<ExpiryRecord>(key, rest);
+
+    if (result.ok) {
+      await options.reply(
+        claimed.responseUrl,
+        expiryAnswerMessage({
+          slackUserId: record.slackUserId,
+          accounts: record.accounts.map((entry) => entry.account),
+          message: result.message,
+        }),
+        true,
+      );
+      finished += 1;
+    } else {
+      // A failed answer puts the prompt back, with its buttons, so the requester can retry.
+      if (claimed.prompt) {
+        await options.reply(claimed.responseUrl, claimed.prompt, true);
+      }
+      await options.reply(claimed.responseUrl, { text: result.message }, false);
+      failed += 1;
+    }
+  }
+  return { checked, finished, failed };
 }
