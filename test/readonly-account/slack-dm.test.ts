@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  customerEmailTemplate,
   declineDmText,
   expiryAnswerMessage,
   expiryPromptMessage,
@@ -10,6 +11,7 @@ import {
   sendTestDriveDm,
   slackUserIdFromNotes,
   testDriveDmMessage,
+  OTP_RESET_URL,
   testDriveDmText,
   type TestDriveDm,
 } from "@/lib/readonly-account/slack-dm";
@@ -226,16 +228,20 @@ describe("Test Drive DM text", () => {
     const text = testDriveDmText(DM);
     assert.match(text, /Username: jade\.ortiz@testmail\.identitysoon\.com/);
     assert.match(text, /One-time code: `261856` \(valid for 60 minutes\)/);
-    assert.match(text, /Enter the one-time code from above/);
+    assert.match(text, /Enter the one-time code \(261856\), and set your own password\./);
   });
 
-  it("gives the sign-in steps as the reset screens show them", () => {
-    const text = testDriveDmText(DM);
-    assert.match(text, /Click "Problems signing in\?" under the password field, then click "Reset password"/);
-    assert.match(text, /Enter your username, then click Continue/);
-    assert.match(text, /at least 8 characters, including a letter and a number/);
-    assert.doesNotMatch(text, /Forgot password/);
-    assert.doesNotMatch(text, /set your own password/);
+  it("gives the same sign-in steps in the DM and in the customer email", () => {
+    const steps = [
+      `1. Browse to our OTP Reset Password experience: ${OTP_RESET_URL}`,
+      "2. Select Reset password, then enter your full username (jade.ortiz@testmail.identitysoon.com).",
+      "3. Enter the one-time code (261856), and set your own password.",
+    ];
+    for (const step of steps) {
+      assert.ok(testDriveDmText(DM).includes(step), step);
+      assert.ok(customerEmailTemplate({ tenantLink: DM.tenantLink, accounts: DM.accounts }).body.includes(step), step);
+    }
+    assert.doesNotMatch(testDriveDmText(DM), /Problems signing in/);
   });
 
   it("lists every account with its own code when a request has several", () => {

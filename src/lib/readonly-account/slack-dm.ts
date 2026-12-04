@@ -66,19 +66,22 @@ export function slackUserIdFromNotes(notes: string): string {
   return notes.match(SLACK_USER_ID_LINE)?.[1] ?? "";
 }
 
-// The sign-in steps, matching the reset screens on the tenant sign-in page:
-// Problems signing in? > Reset password > username > code > new password > Return to Sign In.
-export function signInSteps(input: { tenantLink: string; several: boolean; tenantText?: string }): string[] {
-  const account = input.several ? "that account's username" : "your username";
-  const code = input.several ? "that account's one-time code" : "the one-time code";
-  const open = input.tenantText ?? input.tenantLink;
+// Where the customer resets the password with the one-time code.
+export const OTP_RESET_URL = "https://company26548-poc.identitynow-demo.com/r/default/flow-selection";
+
+// The reset steps. The customer email and the requester's DM both use these, so they always match.
+export function resetSteps(input: { several: boolean; account?: string; code?: string }): string[] {
+  if (input.several) {
+    return [
+      `1. Browse to our OTP Reset Password experience: ${OTP_RESET_URL}`,
+      "2. Select Reset password, then enter the full username of the account you are signing in to.",
+      "3. Enter that account's one-time code, and set your own password. Repeat for each account.",
+    ];
+  }
   return [
-    `1. Open ${open}.`,
-    '2. Click "Problems signing in?" under the password field, then click "Reset password".',
-    `3. Enter ${account}, then click Continue.`,
-    `4. Enter ${code} from above, then click Continue.`,
-    "5. Choose a new password with at least 8 characters, including a letter and a number, then click Change password.",
-    `6. Click Return to Sign In, then sign in with ${account} and your new password.`,
+    `1. Browse to our OTP Reset Password experience: ${OTP_RESET_URL}`,
+    `2. Select Reset password, then enter your full username (${input.account ?? ""}).`,
+    `3. Enter the one-time code (${input.code ?? ""}), and set your own password.`,
   ];
 }
 
@@ -94,7 +97,7 @@ export function testDriveDmText(input: { accounts: DmAccount[]; tenantLink: stri
       `One-time code: \`${only.code}\` (valid for 60 minutes)`,
       "",
       "To sign in:",
-      ...signInSteps({ tenantLink: input.tenantLink, several: false }),
+      ...resetSteps({ several: false, account: only.account, code: only.code }),
       "",
       "Do not share this code. If it has expired, ask your SE to resend it.",
     ].join("\n");
@@ -108,8 +111,8 @@ export function testDriveDmText(input: { accounts: DmAccount[]; tenantLink: stri
       `One-time code: \`${entry.code}\` (valid for 60 minutes)`,
     ]),
     "",
-    "To sign in, for each account:",
-    ...signInSteps({ tenantLink: input.tenantLink, several: true }),
+    "To sign in:",
+    ...resetSteps({ several: true }),
     "",
     "Do not share these codes. If one has expired, ask your SE to resend it.",
   ].join("\n");
@@ -211,9 +214,6 @@ export const OUTLOOK_WEB_COMPOSE_URL = "https://outlook.office.com/mail/deeplink
 // Slack limits a button URL to 3000 characters.
 const MAX_BUTTON_URL_LENGTH = 3000;
 
-// Where the customer resets the password with the one-time code, in the customer email draft.
-export const OTP_RESET_URL = "https://company26548-poc.identitynow-demo.com/r/default/flow-selection";
-
 export type DraftInput = { tenantLink: string; accounts: DmAccount[] };
 
 export function customerEmailTemplate(input: DraftInput): { subject: string; body: string } {
@@ -228,17 +228,7 @@ export function customerEmailTemplate(input: DraftInput): { subject: string; bod
         `- Username: ${first?.account ?? ""}`,
         `- One-time code: ${first?.code ?? ""} (Please do not share this code. It expires 60 minutes after delivery.)`,
       ];
-  const steps = several
-    ? [
-        `1. Browse to our OTP Reset Password experience: ${OTP_RESET_URL}`,
-        "2. Select Reset password, then enter the full username of the account you are signing in to.",
-        "3. Enter that account's one-time code, and set your own password. Repeat for each account.",
-      ]
-    : [
-        `1. Browse to our OTP Reset Password experience: ${OTP_RESET_URL}`,
-        `2. Select Reset password, then enter your full username (${first?.account ?? ""}).`,
-        `3. Enter the one-time code (${first?.code ?? ""}), and set your own password.`,
-      ];
+  const steps = resetSteps({ several, account: first?.account, code: first?.code });
   return {
     subject: "Your SAF Test Drive is ready",
     body: [
@@ -315,8 +305,12 @@ export function testDriveDmMessage(
         text: {
           type: "mrkdwn",
           text: [
-            "To sign in" + (several ? ", for each account:" : ":"),
-            ...signInSteps({ tenantLink: input.tenantLink, several }),
+            "To sign in:",
+            ...resetSteps({
+              several,
+              account: input.accounts[0]?.account,
+              code: input.accounts[0]?.code,
+            }),
             "",
             several
               ? "Do not share these codes. If one has expired, ask your SE to resend it."
