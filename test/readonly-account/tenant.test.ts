@@ -4,6 +4,7 @@ import { describe, it } from "node:test";
 import {
   activateTestAccount,
   createTestAccount,
+  findTestAccountByName,
   generateFunTestUser,
   generateTestUser,
   NAME_LISTS,
@@ -13,6 +14,7 @@ import {
   pickUniqueUser,
   roleMembership,
   rolePatch,
+  schemaNamesAccountsByEmail,
   setupTenant,
 } from "@/lib/readonly-account/tenant";
 import { createSailPointClient, type SailPointSetupConfig } from "@/lib/saf-poc/sailpoint";
@@ -699,6 +701,60 @@ describe("TestDriveUsers accounts", () => {
     });
     assert.equal(result.refs.accountNameIsEmail, true);
     assert.equal(result.refs.sourceId, "src-td");
+  });
+
+  const ID_SCHEMA = {
+    name: "account",
+    identityAttribute: "id",
+    displayAttribute: "name",
+    attributes: ["id", "name", "givenName", "familyName", "e-mail", "type", "status"].map((name) => ({ name })),
+  };
+
+  it("names a new account with the short username when the source's account name is the id", async () => {
+    const { client, calls } = fakeTenant({ ...routes, "GET /sources/v1/src-td/schemas": () => [ID_SCHEMA] });
+    const result = await createTestAccount(client, () => 0);
+    const created = calls.find((call) => call.method === "POST" && call.path === "/accounts/v1");
+    const attributes = (created?.body as { attributes: Record<string, string> }).attributes;
+    assert.equal(attributes.id, "happy.panda2222");
+    assert.equal(attributes["e-mail"], "happy.panda2222@testmail.identitysoon.com");
+    assert.equal(result.refs.accountNameIsEmail, false);
+  });
+
+  it("finds an account by its short username, its email, or either form of an older name", async () => {
+    const accountNamed = (nativeIdentity: string) => () => [
+      {
+        id: "acct-1",
+        nativeIdentity,
+        identityId: "ident-1",
+        attributes: { "e-mail": "bold.quokka7344@testmail.identitysoon.com", givenName: "Bold", familyName: "Quokka" },
+      },
+    ];
+    const query = (name: string) => `GET /accounts/v1?filters=sourceId eq "src-td" and nativeIdentity eq "${name}"`;
+    const short = "bold.quokka7344";
+    const email = "bold.quokka7344@testmail.identitysoon.com";
+    const withRoutes = (extra: Record<string, Route>) => fakeTenant({ ...routes, ...extra }).client;
+
+    const byShort = await findTestAccountByName(withRoutes({ [query(short)]: accountNamed(short) }), short);
+    assert.equal(byShort?.user.id, short);
+    assert.equal(byShort?.user.email, email);
+
+    // The saved value is the email, but the account is named with the short username.
+    const emailToShort = await findTestAccountByName(withRoutes({ [query(short)]: accountNamed(short) }), email);
+    assert.equal(emailToShort?.user.id, short);
+
+    // The saved value is the short username, but the account is named with the email.
+    const shortToEmail = await findTestAccountByName(withRoutes({ [query(email)]: accountNamed(email) }), short);
+    assert.equal(shortToEmail?.user.id, email);
+    assert.equal(shortToEmail?.user.email, email);
+
+    assert.equal(await findTestAccountByName(withRoutes({}), short), null);
+  });
+
+  it("names accounts by email only when the source's identity attribute is the email", () => {
+    const TD_SCHEMA_SHAPE = { names: ["id", "e-mail"], identityAttribute: "id", displayAttribute: "name" };
+    assert.equal(schemaNamesAccountsByEmail({ ...TD_SCHEMA_SHAPE, identityAttribute: "e-mail" }), true);
+    assert.equal(schemaNamesAccountsByEmail({ ...TD_SCHEMA_SHAPE, identityAttribute: "id" }), false);
+    assert.equal(schemaNamesAccountsByEmail({ ...TD_SCHEMA_SHAPE, identityAttribute: "uid", names: ["e-mail"] }), true);
   });
 
   it("stops when TestDriveUsers has no authoritative identity profile", async () => {

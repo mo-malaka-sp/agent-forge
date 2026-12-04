@@ -655,27 +655,52 @@ export async function pickUniqueUser(
   );
 }
 
+// The names an account can have on the source: the short id (new accounts) or the full email
+// (accounts created before the change). Either one finds it.
+function accountNameCandidates(name: string): string[] {
+  const trimmed = name.trim();
+  if (trimmed.includes("@")) {
+    const local = trimmed.slice(0, trimmed.indexOf("@"));
+    return local ? [trimmed, local] : [trimmed];
+  }
+  return [trimmed, `${trimmed}@${TEST_EMAIL_DOMAIN}`];
+}
+
 export async function findTestAccountByEmail(client: Client, email: string): Promise<CreateResult | null> {
+  return findTestAccountByName(client, email);
+}
+
+export async function findTestAccountByName(client: Client, name: string): Promise<CreateResult | null> {
   const refs = await resolveRefs(client);
-  const accounts = await list(
-    client,
-    filtered("/accounts/v1", `sourceId eq ${quoted(refs.sourceId)} and nativeIdentity eq ${quoted(email)}`),
-  );
-  const account = accounts.find((candidate) => accountIsUser(candidate, email));
+  let found: JsonRecord | undefined;
+  let foundName = name.trim();
+  for (const candidate of accountNameCandidates(name)) {
+    const accounts = await list(
+      client,
+      filtered("/accounts/v1", `sourceId eq ${quoted(refs.sourceId)} and nativeIdentity eq ${quoted(candidate)}`),
+    );
+    found = accounts.find((account) => accountIsUser(account, candidate));
+    if (found) {
+      foundName = candidate;
+      break;
+    }
+  }
+  const account = found;
   if (!account) {
     return null;
   }
   const attributes = record(account.attributes);
-  const id = text(account.nativeIdentity) || text(attributes["e-mail"]) || email;
+  const id = text(account.nativeIdentity) || text(attributes["e-mail"]) || foundName;
   const givenName = text(attributes.givenName);
   const familyName = text(attributes.familyName);
+  const fallbackEmail = foundName.includes("@") ? foundName : `${foundName}@${TEST_EMAIL_DOMAIN}`;
   return {
     user: {
       id,
       name: `${givenName} ${familyName}`.trim() || id,
       givenName,
       familyName,
-      email: text(attributes["e-mail"]) || email,
+      email: text(attributes["e-mail"]) || fallbackEmail,
     },
     attempts: 0,
     taskId: null,
@@ -704,7 +729,11 @@ async function resolveRefs(client: Client): Promise<TenantRefs> {
     profileId,
     activeStateId: text(active.id),
     identityNowSourceId: await identityNowSourceId(client),
-    accountNameIsEmail: true,
+    // New accounts are named with the short id (bold.quokka7344), which is what the requester
+    // types as the username. Accounts created before this change are named with the full email;
+    // they are found by their saved account name, so they keep working. A source whose identity
+    // attribute is the email can only be named with the email.
+    accountNameIsEmail: schemaNamesAccountsByEmail(chosen.schema),
     schema: chosen.schema,
   };
 }
@@ -851,6 +880,13 @@ function schemaKey(schema: AccountSchema, ...candidates: string[]): string | nul
   return null;
 }
 
+// The account name is the value of the source's identity attribute. When that attribute is the
+// email, the account can only be named with the email.
+export function schemaNamesAccountsByEmail(schema: AccountSchema): boolean {
+  const key = schemaKey(schema, schema.identityAttribute, "e-mail");
+  return key === null || ["e-mail", "email", "mail"].includes(key.toLowerCase());
+}
+
 export function accountAttributes(
   user: TestUser,
   location: string,
@@ -865,7 +901,9 @@ export function accountAttributes(
       attributes[key] = value;
     }
   };
-  assign(schemaKey(refs.schema, refs.schema.identityAttribute, "e-mail"), user.email);
+  // The identity attribute is the account name, and the sign-in username comes from it. The email
+  // stays in the e-mail attribute below.
+  assign(schemaKey(refs.schema, refs.schema.identityAttribute, "e-mail"), accountLookupName(user, refs));
   assign(schemaKey(refs.schema, refs.schema.displayAttribute), user.email);
   assign(schemaKey(refs.schema, "givenName", "firstName", "firstname"), user.givenName);
   assign(schemaKey(refs.schema, "familyName", "lastName", "lastname"), user.familyName);

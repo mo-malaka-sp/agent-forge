@@ -216,11 +216,26 @@ describe("Decline DM", () => {
 });
 
 describe("Test Drive DM text", () => {
-  it("wraps the account and code in backticks so Slack does not link them", () => {
+  it("shows each username as a plain_text block so Slack does not link it", () => {
+    const message = testDriveDmMessage(DM);
+    const plain = (message.blocks ?? []).filter(
+      (block) => (block as { text?: { type?: string } }).text?.type === "plain_text" &&
+        (block as { type?: string }).type === "section",
+    ) as Array<{ text: { text: string } }>;
+    assert.deepEqual(plain.map((block) => block.text.text), ["jade.ortiz@testmail.identitysoon.com"]);
     const text = testDriveDmText(DM);
-    assert.match(text, /Account: `jade\.ortiz@testmail\.identitysoon\.com`/);
+    assert.match(text, /Username: jade\.ortiz@testmail\.identitysoon\.com/);
     assert.match(text, /One-time code: `261856` \(valid for 60 minutes\)/);
-    assert.match(text, /Enter the code `261856`/);
+    assert.match(text, /Enter the one-time code from above/);
+  });
+
+  it("gives the sign-in steps as the reset screens show them", () => {
+    const text = testDriveDmText(DM);
+    assert.match(text, /Click "Problems signing in\?" under the password field, then click "Reset password"/);
+    assert.match(text, /Enter your username, then click Continue/);
+    assert.match(text, /at least 8 characters, including a letter and a number/);
+    assert.doesNotMatch(text, /Forgot password/);
+    assert.doesNotMatch(text, /set your own password/);
   });
 
   it("lists every account with its own code when a request has several", () => {
@@ -233,9 +248,9 @@ describe("Test Drive DM text", () => {
       ],
     });
     assert.match(text, /You have 3 accounts\./);
-    assert.match(text, /Account 1: `a\.one@testmail\.identitysoon\.com`, one-time code `111111`/);
-    assert.match(text, /Account 2: `b\.two@testmail\.identitysoon\.com`, one-time code `222222`/);
-    assert.match(text, /Account 3: `c\.three@testmail\.identitysoon\.com`, one-time code `333333`/);
+    assert.match(text, /Username 1: a\.one@testmail\.identitysoon\.com\nOne-time code: `111111`/);
+    assert.match(text, /Username 2: b\.two@testmail\.identitysoon\.com\nOne-time code: `222222`/);
+    assert.match(text, /Username 3: c\.three@testmail\.identitysoon\.com\nOne-time code: `333333`/);
   });
 
   it("sends one DM for a multi-account request", async () => {
@@ -276,16 +291,23 @@ describe("Outlook draft button", () => {
     assert.equal(testDriveDmMessage({ accounts: DM.accounts, tenantLink: DM.tenantLink }, "none").blocks, undefined);
   });
 
-  it("prefills the tenant link, account email and one-time code, with no recipient", () => {
+  it("prefills the tenant link, username and one-time code, with no recipient", () => {
     const url = new URL(outlookWebDraftUrl(draft));
     const body = (url.searchParams.get("body") ?? "").replace(/\r\n/g, "\n");
     assert.equal(url.searchParams.has("to"), false);
     assert.equal(url.searchParams.get("subject"), "Your SAF Test Drive is ready");
-    assert.match(body, /Tenant: https:\/\/beta-25503\.identitynow-demo\.com/);
-    assert.match(body, /Account: jade\.ortiz@testmail\.identitysoon\.com/);
-    assert.match(body, /One-time code: 261856 \(valid for 60 minutes\)/);
-    assert.match(body, /\[customer name\]/);
-    assert.match(body, /Do not share these codes/);
+    assert.match(body, /^Hi \[First Name\],/);
+    assert.match(body, /Welcome to SAF Test Drive!/);
+    assert.match(body, /- Login URL: https:\/\/beta-25503\.identitynow-demo\.com/);
+    assert.match(body, /- Username: jade\.ortiz@testmail\.identitysoon\.com/);
+    assert.match(body, /- One-time code: 261856 \(Please do not share this code\. It expires 60 minutes after delivery\.\)/);
+    assert.match(
+      body,
+      /1\. Browse to our OTP Reset Password experience: https:\/\/company26548-poc\.identitynow-demo\.com\/r\/default\/flow-selection\n/,
+    );
+    assert.match(body, /2\. Select Reset password, then enter your full username \(jade\.ortiz@testmail\.identitysoon\.com\)\./);
+    assert.match(body, /3\. Enter the one-time code \(261856\), and set your own password\./);
+    assert.match(body, /Enjoy the drive,\n\[Your name\]$/);
   });
 
   it("lists every account with its own code when a request has several", () => {
@@ -300,9 +322,9 @@ describe("Outlook draft button", () => {
       }),
     );
     const body = url.searchParams.get("body") ?? "";
-    assert.match(body, /Account 1: a\.one@x\.test, one-time code: 111111/);
-    assert.match(body, /Account 3: c\.three@x\.test, one-time code: 333333/);
-    assert.match(body, /accounts are ready/);
+    assert.match(body, /- Username 1: a\.one@x\.test\n  One-time code: 111111/);
+    assert.match(body, /- Username 3: c\.three@x\.test\n  One-time code: 333333/);
+    assert.match(body, /Your evaluation accounts are provisioned and ready/);
   });
 
   it("stays under Slack's button URL limit with three accounts", () => {

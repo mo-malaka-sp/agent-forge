@@ -346,9 +346,10 @@ const READY_ROUTES = {
   "GET /sources/v1/src-td/schemas": () => [
     {
       name: "account",
-      identityAttribute: "e-mail",
-      displayAttribute: "e-mail",
-      attributes: ["givenName", "familyName", "e-mail", "type", "status"].map((name) => ({ name })),
+      // The account name is the id attribute, like the real TestDriveUsers source.
+      identityAttribute: "id",
+      displayAttribute: "name",
+      attributes: ["id", "name", "givenName", "familyName", "e-mail", "type", "status"].map((name) => ({ name })),
     },
   ],
   "GET /identity-profiles/v1/profile-1/lifecycle-states": () => [
@@ -389,9 +390,27 @@ const READY_ROUTES = {
 
 function rememberedAccounts() {
   const accounts: Record<string, unknown>[] = [];
+  // Each created account gets its own identity, and the identity's username is the account name.
+  const identityRoutes: Record<string, () => unknown> = {};
+  for (const n of [1, 2, 3]) {
+    const id = `ident-${n}`;
+    identityRoutes[`GET /identities/v1/${id}`] = () => ({
+      id,
+      alias: accounts[n - 1]?.nativeIdentity ?? "luis.stone",
+      lifecycleState: { stateName: "active" },
+    });
+    identityRoutes[`GET /accounts/v1?filters=identityId eq "${id}" and sourceId eq "src-idn"`] = () => [
+      { id: `idn-${n}`, disabled: false },
+    ];
+    identityRoutes[`GET /auth-users/v1/${id}`] = () => ({
+      id,
+      capabilities: ["idn:saf-read-only-admin"],
+    });
+  }
   return {
     accounts,
     routes: {
+      ...identityRoutes,
       "GET /accounts/v1": (call: Call) => {
         const nativeIdentity = call.path.match(/nativeIdentity eq "([^"]+)"/)?.[1];
         if (nativeIdentity) {
@@ -423,8 +442,9 @@ function rememberedAccounts() {
         const attributes = (call.body as { attributes: Record<string, string> }).attributes;
         accounts.push({
           id: `acct-${accounts.length + 1}`,
-          nativeIdentity: attributes["e-mail"] || attributes.id,
-          identityId: "ident-1",
+          // The source names the account with its id attribute, which is the short username.
+          nativeIdentity: attributes.id || attributes["e-mail"],
+          identityId: `ident-${accounts.length + 1}`,
           attributes,
         });
         return { id: "task-create" };
@@ -485,13 +505,13 @@ describe("Asana test-drive requests", () => {
     );
     assert.equal(calls.filter((call) => call.path.includes("email-test-mode")).length, 0);
     assert.deepEqual(updates[0], {
-      data: { custom_fields: { "field-account": "happy.panda2222@testmail.identitysoon.com" } },
+      data: { custom_fields: { "field-account": "happy.panda2222" } },
     });
     assert.deepEqual(updates[1], { data: { custom_fields: { "field-status": "opt-eval" } } });
     assert.deepEqual(
       (updates[2] as { data: { custom_fields: Record<string, string> } }).data.custom_fields,
       {
-        "field-account": "happy.panda2222@testmail.identitysoon.com",
+        "field-account": "happy.panda2222",
         "field-code": "261856",
         "field-link": "https://beta-25503.identitynow-demo.com",
         "field-drive": "opt-done",
@@ -504,7 +524,7 @@ describe("Asana test-drive requests", () => {
 --- FULFILLMENT DETAILS ---
 STATUS: APPROVED
 TENANT_LINK: https://beta-25503.identitynow-demo.com
-SANDBOX_ACCOUNT: happy.panda2222@testmail.identitysoon.com
+SANDBOX_ACCOUNT: happy.panda2222
 INITIAL_PASSWORD: 261856
 --- END FULFILLMENT DETAILS ---
 `,
@@ -513,7 +533,7 @@ INITIAL_PASSWORD: 261856
     assert.equal(slack.calls.map((call) => call.method).join(","), "conversations.open,chat.postMessage");
     assert.deepEqual(slack.calls[0]?.body, { users: "U0AUACHKTDF" });
     assert.match(String(slack.calls[1]?.body.text), /`261856`/);
-    assert.match(String(slack.calls[1]?.body.text), /`happy\.panda2222@testmail\.identitysoon\.com`/);
+    assert.match(JSON.stringify(slack.calls[1]?.body.blocks), /"type":"plain_text","text":"happy\.panda2222"/);
     assert.equal(stories.length, 1);
     assert.match(JSON.stringify(stories[0]), /sent to the requester by Slack DM/);
 
@@ -720,13 +740,13 @@ INITIAL_PASSWORD: 261856
           },
         },
       ],
-      'GET /accounts/v1?filters=sourceId eq "src-td" and nativeIdentity eq "mo.malaka+rosa@sailpoint.com"':
+      'GET /accounts/v1?filters=sourceId eq "src-td" and nativeIdentity eq "rosa.stone"':
         () => [
           {
             id: "acct-rosa",
-            nativeIdentity: "mo.malaka+rosa@sailpoint.com",
+            nativeIdentity: "rosa.stone",
             identityId: "ident-rosa",
-            attributes: { "e-mail": "mo.malaka+rosa@sailpoint.com" },
+            attributes: { id: "rosa.stone", "e-mail": "mo.malaka+rosa@sailpoint.com" },
           },
         ],
       "GET /identities/v1/ident-rosa": () => ({
@@ -814,7 +834,7 @@ INITIAL_PASSWORD: 261856
     assert.ok(calls.some((call) => call.path === "/auth-users/v1/ident-1"));
     const fields = (updates[0] as { data: { custom_fields: Record<string, string> } }).data.custom_fields;
     assert.equal(fields["field-code"], "261856");
-    assert.equal(fields["field-account"], "luis.stone@example.com");
+    assert.equal(fields["field-account"], "luis.stone");
     assert.equal(fields["field-drive"], "opt-done");
     assert.equal(fields["field-status"], undefined);
     assert.deepEqual(updates[1], { data: { custom_fields: { "field-status": "opt-implemented" } } });
@@ -998,7 +1018,7 @@ REASON: Tenant unavailable.
       const fields = (update as { data?: { custom_fields?: Record<string, string> } }).data?.custom_fields;
       return Boolean(fields?.["field-code"]);
     }) as { data: { custom_fields: Record<string, string> } };
-    assert.equal(saved.data.custom_fields["field-account"], "happy.panda2222@testmail.identitysoon.com");
+    assert.equal(saved.data.custom_fields["field-account"], "happy.panda2222");
     assert.equal(saved.data.custom_fields["field-code"], "261856");
     assert.equal(saved.data.custom_fields["field-status"], undefined);
   });
@@ -1025,13 +1045,13 @@ REASON: Tenant unavailable.
     });
     assert.equal(status.done, true);
     assert.deepEqual(updates[0], {
-      data: { custom_fields: { "field-account": "happy.panda2222@testmail.identitysoon.com" } },
+      data: { custom_fields: { "field-account": "happy.panda2222" } },
     });
     assert.deepEqual(updates[1], {
       data: { resource_subtype: "custom", custom_type_status_option: "s-eval" },
     });
     const fields = (updates[2] as { data: { custom_fields: Record<string, string> } }).data.custom_fields;
-    assert.equal(fields["field-account"], "happy.panda2222@testmail.identitysoon.com");
+    assert.equal(fields["field-account"], "happy.panda2222");
     assert.equal(fields["field-code"], "261856");
     assert.equal(fields["field-status"], undefined);
     assert.deepEqual(updates[3], {
@@ -1103,6 +1123,45 @@ REASON: Tenant unavailable.
     assert.equal(job?.user.email, first);
     assert.deepEqual(job?.companions?.map((slot) => slot.user.email), [second]);
     assert.equal(job?.companions?.[0]?.activated, true);
+  });
+
+  it("recovers new short-named accounts, and old email-named ones beside them", async () => {
+    const newName = "happy.panda2222";
+    const oldEmail = "brave.otter3333@testmail.identitysoon.com";
+    const { accounts, routes } = rememberedAccounts();
+    accounts.push({
+      id: "acct-1",
+      nativeIdentity: newName,
+      identityId: "ident-1",
+      attributes: { id: newName, "e-mail": `${newName}@testmail.identitysoon.com`, givenName: "Test", familyName: "Drive" },
+    });
+    accounts.push({
+      id: "acct-2",
+      nativeIdentity: oldEmail,
+      identityId: "ident-2",
+      attributes: { "e-mail": oldEmail, givenName: "Test", familyName: "Drive" },
+    });
+    const { client } = fakeTenant({ ...READY_ROUTES, ...routes });
+    const store = memoryStore();
+    const status = await resumeAsanaTask(TASK_GID, {
+      token: "asana-token",
+      client,
+      store,
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch([], {
+        taskType: "Evaluation",
+        accountEmail: `${newName}, ${oldEmail}`,
+      }) as typeof fetch,
+    });
+    assert.equal(status?.done, true);
+    const job = (await store.load())[0];
+    assert.equal(job?.user.id, newName);
+    assert.equal(job?.user.email, `${newName}@testmail.identitysoon.com`);
+    assert.equal(job?.username, newName);
+    assert.equal(job?.companions?.[0]?.user.id, oldEmail);
+    // The older account is named with its email, so that is what it signs in with.
+    assert.equal(job?.companions?.[0]?.username, oldEmail);
   });
 
   it("moves every account forward on each pass and says how many are ready", async () => {
@@ -1273,7 +1332,7 @@ REASON: Tenant unavailable.
 --- FULFILLMENT DETAILS ---
 STATUS: APPROVED
 TENANT_LINK: https://beta-25503.identitynow-demo.com
-SANDBOX_ACCOUNT: happy.panda2222@testmail.identitysoon.com
+SANDBOX_ACCOUNT: happy.panda2222
 INITIAL_PASSWORD: 261856
 --- END FULFILLMENT DETAILS ---
 `,
@@ -1310,7 +1369,7 @@ INITIAL_PASSWORD: 000000
 --- FULFILLMENT DETAILS ---
 STATUS: APPROVED
 TENANT_LINK: https://beta-25503.identitynow-demo.com
-SANDBOX_ACCOUNT: luis.stone@example.com
+SANDBOX_ACCOUNT: luis.stone
 INITIAL_PASSWORD: 261856
 --- END FULFILLMENT DETAILS ---
 `,
@@ -1576,29 +1635,36 @@ describe("Asana intake: MNDA and up to three emails", () => {
     });
     assert.equal(result.done, true);
     assert.equal(accounts.length, 2);
+    // The account name is the short username. The email stays in the e-mail attribute.
+    const names = accounts.map((row) => String(row.nativeIdentity));
     const emails = accounts.map((row) => (row.attributes as { "e-mail": string })["e-mail"]);
+    assert.equal(names[0], "happy.panda2222");
     assert.equal(emails[0], "happy.panda2222@testmail.identitysoon.com");
-    assert.notEqual(emails[1], emails[0]);
+    assert.notEqual(names[1], names[0]);
+    assert.ok(names.every((name) => !name.includes("@")));
 
     const dms = slack.calls.filter((call) => call.method === "chat.postMessage");
     assert.equal(dms.length, 1);
     const text = String(dms[0]?.body.text);
     assert.match(text, /You have 2 accounts\./);
-    assert.ok(text.includes(`Account 1: \`${emails[0]}\``));
-    assert.ok(text.includes(`Account 2: \`${emails[1]}\``));
+    assert.ok(text.includes(`Username 1: ${names[0]}`));
+    assert.ok(text.includes(`Username 2: ${names[1]}`));
+    const blocks = JSON.stringify(dms[0]?.body.blocks);
+    assert.ok(blocks.includes(`"type":"plain_text","text":"${names[0]}"`));
+    assert.ok(blocks.includes(`"type":"plain_text","text":"${names[1]}"`));
 
     const notesUpdate = updates.find((update) => (update as { data: { notes?: string } }).data.notes !== undefined) as {
       data: { notes: string };
     };
-    assert.match(notesUpdate.data.notes, new RegExp(`SANDBOX_ACCOUNT: ${emails[0]!.replace(/\./g, "\\.")}\\n`));
-    assert.ok(notesUpdate.data.notes.includes(`SANDBOX_ACCOUNT: ${emails[1]}`));
+    assert.match(notesUpdate.data.notes, new RegExp(`SANDBOX_ACCOUNT: ${names[0]!.replace(/\./g, "\\.")}\\n`));
+    assert.ok(notesUpdate.data.notes.includes(`SANDBOX_ACCOUNT: ${names[1]}`));
     assert.equal((notesUpdate.data.notes.match(/INITIAL_PASSWORD:/g) ?? []).length, 2);
-    assert.ok(JSON.stringify(updates).includes(`${emails[0]}, ${emails[1]}`));
+    assert.ok(JSON.stringify(updates).includes(`${names[0]}, ${names[1]}`));
 
     const record = expiry.rows.get("READONLY_EXPIRY#" + TASK_GID) as {
       accounts: Array<{ account: string }>;
     };
-    assert.deepEqual(record.accounts.map((entry) => entry.account), emails);
+    assert.deepEqual(record.accounts.map((entry) => entry.account), names);
   });
 });
 

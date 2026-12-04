@@ -66,21 +66,35 @@ export function slackUserIdFromNotes(notes: string): string {
   return notes.match(SLACK_USER_ID_LINE)?.[1] ?? "";
 }
 
+// The sign-in steps, matching the reset screens on the tenant sign-in page:
+// Problems signing in? > Reset password > username > code > new password > Return to Sign In.
+export function signInSteps(input: { tenantLink: string; several: boolean; tenantText?: string }): string[] {
+  const account = input.several ? "that account's username" : "your username";
+  const code = input.several ? "that account's one-time code" : "the one-time code";
+  const open = input.tenantText ?? input.tenantLink;
+  return [
+    `1. Open ${open}.`,
+    '2. Click "Problems signing in?" under the password field, then click "Reset password".',
+    `3. Enter ${account}, then click Continue.`,
+    `4. Enter ${code} from above, then click Continue.`,
+    "5. Choose a new password with at least 8 characters, including a letter and a number, then click Change password.",
+    `6. Click Return to Sign In, then sign in with ${account} and your new password.`,
+  ];
+}
+
+// Plain text used as the Slack fallback (notifications, and a DM sent without blocks).
 export function testDriveDmText(input: { accounts: DmAccount[]; tenantLink: string }): string {
-  // Backticks keep the email and code from being auto-linked or mis-read.
   if (input.accounts.length === 1) {
     const [only] = input.accounts;
     return [
       "Your SAF Test Drive is ready.",
       "",
       `Tenant: ${input.tenantLink}`,
-      `Account: \`${only.account}\``,
+      `Username: ${only.account}`,
       `One-time code: \`${only.code}\` (valid for 60 minutes)`,
       "",
       "To sign in:",
-      `1. Open ${input.tenantLink}.`,
-      "2. Choose Forgot password, then enter your account email.",
-      `3. Enter the code \`${only.code}\` and set your own password.`,
+      ...signInSteps({ tenantLink: input.tenantLink, several: false }),
       "",
       "Do not share this code. If it has expired, ask your SE to resend it.",
     ].join("\n");
@@ -89,15 +103,13 @@ export function testDriveDmText(input: { accounts: DmAccount[]; tenantLink: stri
     `Your SAF Test Drive is ready. You have ${input.accounts.length} accounts.`,
     "",
     `Tenant: ${input.tenantLink}`,
-    ...input.accounts.map(
-      (entry, index) =>
-        `Account ${index + 1}: \`${entry.account}\`, one-time code \`${entry.code}\` (valid for 60 minutes)`,
-    ),
+    ...input.accounts.flatMap((entry, index) => [
+      `Username ${index + 1}: ${entry.account}`,
+      `One-time code: \`${entry.code}\` (valid for 60 minutes)`,
+    ]),
     "",
     "To sign in, for each account:",
-    `1. Open ${input.tenantLink}.`,
-    "2. Choose Forgot password, then enter that account's email.",
-    "3. Enter its code and set your own password.",
+    ...signInSteps({ tenantLink: input.tenantLink, several: true }),
     "",
     "Do not share these codes. If one has expired, ask your SE to resend it.",
   ].join("\n");
@@ -192,48 +204,61 @@ export function expiryPromptMessage(input: {
   };
 }
 
-// A draft email for the customer: subject, tenant link, account emails and one-time codes, with no
+// A draft email for the customer: subject, tenant link, usernames and one-time codes, with no
 // recipient. The codes are single-use reset codes for dummy test accounts, valid for 60 minutes.
 // The requester reviews the draft and sends it themselves.
 export const OUTLOOK_WEB_COMPOSE_URL = "https://outlook.office.com/mail/deeplink/compose";
 // Slack limits a button URL to 3000 characters.
 const MAX_BUTTON_URL_LENGTH = 3000;
 
+// Where the customer resets the password with the one-time code, in the customer email draft.
+export const OTP_RESET_URL = "https://company26548-poc.identitynow-demo.com/r/default/flow-selection";
+
 export type DraftInput = { tenantLink: string; accounts: DmAccount[] };
 
 export function customerEmailTemplate(input: DraftInput): { subject: string; body: string } {
   const several = input.accounts.length > 1;
+  const first = input.accounts[0];
   const accountLines = several
     ? input.accounts.map(
         (entry, index) =>
-          `Account ${index + 1}: ${entry.account}, one-time code: ${entry.code} (valid for 60 minutes)`,
+          `- Username ${index + 1}: ${entry.account}\n  One-time code: ${entry.code} (Please do not share this code. It expires 60 minutes after delivery.)`,
       )
-    : input.accounts.map(
-        (entry) => `Account: ${entry.account}\nOne-time code: ${entry.code} (valid for 60 minutes)`,
-      );
+    : [
+        `- Username: ${first?.account ?? ""}`,
+        `- One-time code: ${first?.code ?? ""} (Please do not share this code. It expires 60 minutes after delivery.)`,
+      ];
+  const steps = several
+    ? [
+        `1. Browse to our OTP Reset Password experience: ${OTP_RESET_URL}`,
+        "2. Select Reset password, then enter the full username of the account you are signing in to.",
+        "3. Enter that account's one-time code, and set your own password. Repeat for each account.",
+      ]
+    : [
+        `1. Browse to our OTP Reset Password experience: ${OTP_RESET_URL}`,
+        `2. Select Reset password, then enter your full username (${first?.account ?? ""}).`,
+        `3. Enter the one-time code (${first?.code ?? ""}), and set your own password.`,
+      ];
   return {
     subject: "Your SAF Test Drive is ready",
     body: [
-      "Hi [customer name],",
+      "Hi [First Name],",
       "",
-      several ? "Your SAF Test Drive accounts are ready." : "Your SAF Test Drive account is ready.",
+      "Welcome to SAF Test Drive!",
       "",
-      `Tenant: ${input.tenantLink}`,
+      `Your evaluation ${several ? "accounts are" : "account is"} provisioned and ready. Your sign-in details are below:`,
+      "",
+      "Account details:",
+      `- Login URL: ${input.tenantLink}`,
       ...accountLines,
       "",
       "To sign in:",
-      "1. Open the tenant link.",
-      several
-        ? "2. For each account, choose Forgot password, then enter that account's email."
-        : "2. Choose Forgot password, then enter your account email.",
-      several
-        ? "3. Enter that account's one-time code and set your own password."
-        : "3. Enter the one-time code above and set your own password.",
+      ...steps,
       "",
-      "Do not share these codes. The code expires after 60 minutes. If it has expired, ask your SE to send a new one.",
+      "We're glad to have you on board and look forward to your feedback!",
       "",
-      "Thanks,",
-      "[your name]",
+      "Enjoy the drive,",
+      "[Your name]",
     ].join("\n"),
   };
 }
@@ -264,10 +289,41 @@ export function testDriveDmMessage(
     return { text };
   }
   const draftInput = { tenantLink: input.tenantLink, accounts: input.accounts };
+  const several = input.accounts.length > 1;
+  const introLine = several
+    ? `Your SAF Test Drive is ready. You have ${input.accounts.length} accounts.`
+    : "Your SAF Test Drive is ready.";
   return {
     text,
     blocks: [
-      { type: "section", text: { type: "mrkdwn", text } },
+      { type: "section", text: { type: "mrkdwn", text: `${introLine}\nTenant: ${input.tenantLink}` } },
+      // Each username is a plain_text block. Slack shows it exactly as typed and does not turn it into
+      // a mailto link, so copying it gives the bare address.
+      ...input.accounts.flatMap((entry, index) => [
+        {
+          type: "section",
+          text: { type: "mrkdwn", text: several ? `*Username ${index + 1}:*` : "*Username:*" },
+        },
+        { type: "section", text: { type: "plain_text", text: entry.account, emoji: false } },
+        {
+          type: "section",
+          text: { type: "mrkdwn", text: `One-time code: \`${entry.code}\` (valid for 60 minutes)` },
+        },
+      ]),
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text: [
+            "To sign in" + (several ? ", for each account:" : ":"),
+            ...signInSteps({ tenantLink: input.tenantLink, several }),
+            "",
+            several
+              ? "Do not share these codes. If one has expired, ask your SE to resend it."
+              : "Do not share this code. If it has expired, ask your SE to resend it.",
+          ].join("\n"),
+        },
+      },
       {
         type: "actions",
         elements: [

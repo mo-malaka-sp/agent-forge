@@ -28,7 +28,7 @@ import {
   activateTestAccount,
   createTestAccount,
   findAsanaDriveAccounts,
-  findTestAccountByEmail,
+  findTestAccountByName,
   type ActivationResult,
   type CreateResult,
   type TenantRefs,
@@ -40,6 +40,8 @@ type SailClient = ReturnType<typeof sailPointClientForDesk>;
 
 const ASANA_API = "https://app.asana.com/api/1.0";
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+// A short username such as bold.quokka7344: letters, digits and dots, with no domain.
+const ACCOUNT_USERNAME = /^[a-z][a-z0-9]*\.[a-z][a-z0-9]*$/;
 const TASK_GID = /^[0-9]{5,20}$/;
 const LEAD_SE_FIELD = /^lead se$/i;
 const DRIVE_STATUS_FIELD = "Test Drive Status";
@@ -64,6 +66,8 @@ export type AccountSlot = {
   attempt: number;
   identityId?: string | null;
   activated?: boolean;
+  // The username the identity really signs in with, read from SailPoint after activation.
+  username?: string;
   resetCode?: string;
   resetCodeError?: string;
 };
@@ -90,6 +94,7 @@ export type AsanaAccountJob = {
   companions?: AccountSlot[];
   identityId?: string | null;
   activated?: boolean;
+  username?: string;
 };
 
 export type AsanaAccountStatus = {
@@ -682,6 +687,10 @@ async function activateSlot(client: SailClient, slot: AccountSlot): Promise<Acti
   slot.inviteSent = result.inviteSent;
   slot.inviteError = result.inviteError;
   slot.identityId = result.identityId ?? slot.identityId ?? null;
+  // A username has no spaces. An identity name such as "Bold Quokka" is not one, so it is ignored.
+  if (result.alias && !/\s/.test(result.alias)) {
+    slot.username = result.alias;
+  }
   return result;
 }
 
@@ -700,7 +709,7 @@ async function deliverDm(
   const result = await sendTestDriveDm(
     {
       slackUserId,
-      accounts: allSlots(job).map((slot) => ({ account: slot.user.email, code: slot.resetCode ?? "" })),
+      accounts: allSlots(job).map((slot) => ({ account: signInName(slot), code: slot.resetCode ?? "" })),
       tenantLink: tenantLink(options.desk),
     },
     options.slack,
@@ -722,7 +731,7 @@ async function deliverDm(
         slackUserId,
         createdAt: job.createdAt,
         accounts: allSlots(job).map((slot) => ({
-          account: slot.user.email,
+          account: signInName(slot),
           signInName: signInName(slot),
           identityId: slot.identityId ?? null,
         })),
@@ -950,8 +959,10 @@ export async function declineAsanaTask(taskGid: string, options: AsanaCallOption
   await setTaskStatus(taskGid, desk.declinedStatus, { ...options, desk });
 }
 
+// What the requester types as the username. The identity's real username is used once it is
+// known; until then it is the account name.
 function signInName(slot: AccountSlot): string {
-  return slot.refs.accountNameIsEmail ? slot.user.email : slot.user.id;
+  return slot.username || (slot.refs.accountNameIsEmail ? slot.user.email : slot.user.id);
 }
 
 function clearPassword(job: AsanaAccountJob) {
@@ -1172,7 +1183,7 @@ async function writeAccountField(
   const account = requireNamedField(fields, options.desk.accountField);
   await putCustomFields(
     job.asanaTaskGid,
-    { [requireGid(account, options.desk.accountField)]: allSlots(job).map((slot) => slot.user.email).join(", ") },
+    { [requireGid(account, options.desk.accountField)]: allSlots(job).map((slot) => signInName(slot)).join(", ") },
     token,
     fetchImpl,
   );
@@ -1194,18 +1205,19 @@ async function recoverJob(
   const fields = await projectCustomFields(projectGid, token, fetchImpl);
   const accountField = fieldByName(fields, options.desk.accountField);
   const value = (task.custom_fields ?? []).find((field) => field.gid === accountField?.gid);
-  // A request with several accounts stores them comma-joined. Recovery restores each one.
-  const emails = [
+  // A request with several accounts stores them comma-joined. Recovery restores each one. An entry
+  // is a short username (new accounts) or a full email (older accounts).
+  const names = [
     ...new Set(
       (value?.text_value || value?.display_value || "")
         .split(/[\s,;]+/)
         .map((entry) => entry.trim().toLowerCase())
-        .filter((entry) => EMAIL.test(entry)),
+        .filter((entry) => EMAIL.test(entry) || ACCOUNT_USERNAME.test(entry)),
     ),
   ].slice(0, MAX_ACCOUNTS_PER_REQUEST);
   const found: CreateResult[] = [];
-  for (const email of emails) {
-    const account = await findTestAccountByEmail(options.client, email);
+  for (const name of names) {
+    const account = await findTestAccountByName(options.client, name);
     if (account) {
       found.push(account);
     }
@@ -1252,7 +1264,7 @@ async function writeTaskResult(
   const linkValue = tenantLink(options.desk);
   const slots = allSlots(job);
   const values: Record<string, string> = {
-    [requireGid(account, options.desk.accountField)]: slots.map((slot) => slot.user.email).join(", "),
+    [requireGid(account, options.desk.accountField)]: slots.map((slot) => signInName(slot)).join(", "),
     [requireGid(code, options.desk.codeField)]: slots.map((slot) => slot.resetCode ?? "").join(", "),
     [requireGid(link, options.desk.tenantLinkField)]: linkValue,
     [requireGid(drive, DRIVE_STATUS_FIELD)]: enumOptionGid(drive, DRIVE_STATUS_DONE),
@@ -1260,7 +1272,7 @@ async function writeTaskResult(
   const notes = appendFulfillmentNotes(task.notes ?? "", {
     tenantLink: linkValue,
     accounts: slots.map((slot) => ({
-      sandboxAccount: slot.user.email,
+      sandboxAccount: signInName(slot),
       initialPassword: slot.resetCode ?? "",
     })),
   });
