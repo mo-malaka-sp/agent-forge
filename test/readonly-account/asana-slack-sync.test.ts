@@ -177,28 +177,24 @@ describe("Asana Slack status sync", () => {
     assert.equal(seen.calls(), 0);
   });
 
-  it("posts the downstream templates and escapes the customer", async () => {
+  it("posts the downstream replies as plain text and escapes the customer", async () => {
     const cases: Array<{ status: string; text: string; customer?: string }> = [
       {
         status: "Active Provisioning",
         customer: "Northwind <!channel> & Co",
-        text: "⚡ *Status Update: Active Provisioning*\n_TES team has picked up the request for *Northwind &lt;!channel&gt; &amp; Co*. Environment sandbox is currently being provisioned._",
+        text: "Active Provisioning - TES has picked up the request for Northwind &lt;!channel&gt; &amp; Co. The environment is being set up.",
       },
       {
         status: "Provisioning Active",
-        text: "⚡ *Status Update: Active Provisioning*\n_TES team has picked up the request for *State Farm*. Environment sandbox is currently being provisioned._",
+        text: "Active Provisioning - TES has picked up the request for State Farm. The environment is being set up.",
       },
       {
         status: "Implemented / Live",
-        text: "🟢 *Status Update: Implemented / Live*\n🎉 _The POC environment for *State Farm* is now live!_",
+        text: "Implemented / Live - The POC environment for State Farm is now live.",
       },
       {
         status: "Completed",
-        text: "🏁 *Status Update: Completed*\n_The POC engagement for *State Farm* has been marked as completed. Environment is scheduled for clean tear-down._",
-      },
-      {
-        status: "Rejected",
-        text: "❌ *Status Update: Rejected*\n_This POC request for *State Farm* has been closed/rejected._",
+        text: "✅ Completed - The POC engagement for State Farm is complete. The environment is scheduled for clean tear-down.",
       },
     ];
     for (const item of cases) {
@@ -232,6 +228,13 @@ describe("Asana Slack status sync", () => {
     const seen = capture(asanaTask({ status: "Ready for TES", section: "Completed" }));
     await syncAsanaSlackStatus([TASK], syncOptions(seen.fetchImpl));
     assert.deepEqual(seen.slack, []);
+  });
+
+  it("does not post a Rejected status, because the Slack workflow owns rejections", async () => {
+    const seen = capture(asanaTask({ status: "Rejected" }));
+    const results = await syncAsanaSlackStatus([TASK], syncOptions(seen.fetchImpl));
+    assert.deepEqual(seen.slack, []);
+    assert.equal(results[0]?.deliveryStatus, "skipped_status");
   });
 
   it("does not post upstream statuses", async () => {
@@ -289,7 +292,7 @@ describe("Asana Slack status sync", () => {
 
   it("posts once within 60 seconds on the same server when the store is unavailable", async () => {
     const cache = new Map<string, number>();
-    const seen = capture(asanaTask({ status: "Rejected" }));
+    const seen = capture(asanaTask({ status: "Completed" }));
     await syncAsanaSlackStatus([TASK], syncOptions(seen.fetchImpl, { store: null, cache }));
     await syncAsanaSlackStatus([TASK], syncOptions(seen.fetchImpl, { store: null, cache }));
     assert.equal(seen.slack.length, 1);
@@ -352,8 +355,8 @@ describe("Asana Slack status sync", () => {
   });
 
   it("uses the task name when the customer field is empty", async () => {
-    const seen = capture(asanaTask({ status: "Rejected", omitCustomer: true, name: "Globex" }));
+    const seen = capture(asanaTask({ status: "Completed", omitCustomer: true, name: "Globex" }));
     await syncAsanaSlackStatus([TASK], syncOptions(seen.fetchImpl));
-    assert.match(seen.slack[0]?.text ?? "", /\*Globex\*/);
+    assert.match(seen.slack[0]?.text ?? "", /for Globex is complete/);
   });
 });

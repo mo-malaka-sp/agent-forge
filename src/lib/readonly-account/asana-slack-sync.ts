@@ -30,30 +30,26 @@ type Stage = {
   text: (customer: string) => string;
 };
 
+// Only the downstream stages get a reply here. The Slack approval workflow owns the
+// ATS and GVP decisions, including rejections, so "Rejected" is intentionally absent.
+// Replies are plain text. The check mark is used only on the final stage.
 const STAGES: Stage[] = [
   {
     aliases: ["active provisioning", "provisioning active"],
     label: "Active Provisioning",
     text: (customer) =>
-      `⚡ *Status Update: Active Provisioning*\n_TES team has picked up the request for *${customer}*. Environment sandbox is currently being provisioned._`,
+      `Active Provisioning - TES has picked up the request for ${customer}. The environment is being set up.`,
   },
   {
     aliases: ["implemented / live"],
     label: "Implemented / Live",
-    text: (customer) =>
-      `🟢 *Status Update: Implemented / Live*\n🎉 _The POC environment for *${customer}* is now live!_`,
+    text: (customer) => `Implemented / Live - The POC environment for ${customer} is now live.`,
   },
   {
     aliases: ["completed"],
     label: "Completed",
     text: (customer) =>
-      `🏁 *Status Update: Completed*\n_The POC engagement for *${customer}* has been marked as completed. Environment is scheduled for clean tear-down._`,
-  },
-  {
-    aliases: ["rejected"],
-    label: "Rejected",
-    text: (customer) =>
-      `❌ *Status Update: Rejected*\n_This POC request for *${customer}* has been closed/rejected._`,
+      `✅ Completed - The POC engagement for ${customer} is complete. The environment is scheduled for clean tear-down.`,
   },
 ];
 
