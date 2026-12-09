@@ -920,17 +920,25 @@ describe("removing a test drive account", () => {
         [LIST('nativeIdentity eq "happy.falcon8754"')]: () => (lookups > 3 ? [] : [account]),
       }),
     );
-    await removeTestDriveAccount(client, input, noWait);
+    assert.equal(await removeTestDriveAccount(client, input, { ...noWait, checks: 4 }), "removed");
     assert.ok(lookups > 3);
   });
 
-  it("reports a failure instead of a removal when the account is still there", async () => {
+  it("reports pending instead of failing when the account is still there", async () => {
     const state = { accountGone: false, identityGone: false };
     const { client } = fakeTenant(removalRoutes(state, { "DELETE /accounts/v1/acct-1": () => ({ id: "task-1" }) }));
-    await assert.rejects(
-      () => removeTestDriveAccount(client, input, { ...noWait, checks: 2 }),
-      /happy\.falcon8754 is still there/,
-    );
+    assert.equal(await removeTestDriveAccount(client, input, { ...noWait, checks: 2 }), "pending");
+  });
+
+  it("checks existence without re-sending DELETE when checkOnly is true", async () => {
+    const state = { accountGone: false, identityGone: false };
+    const { client, calls } = fakeTenant(removalRoutes(state));
+    assert.equal(await removeTestDriveAccount(client, input, { ...noWait, checkOnly: true }), "pending");
+    assert.equal(calls.filter((call) => call.method === "DELETE").length, 0);
+    state.accountGone = true;
+    state.identityGone = true;
+    assert.equal(await removeTestDriveAccount(client, input, { ...noWait, checkOnly: true }), "removed");
+    assert.equal(calls.filter((call) => call.method === "DELETE").length, 0);
   });
 
   it("surfaces SailPoint's refusal to remove the account", async () => {

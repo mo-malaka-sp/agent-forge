@@ -305,6 +305,7 @@ async function acceptLocked(gid: string, options: AsanaCallOptions): Promise<Asa
   const existing = (await store.load()).find((job) => job.asanaTaskGid === gid);
   if (existing?.failed) {
     await store.remove(gid);
+    await releaseFirstCodeClaim(options, gid);
   } else if (existing) {
     return statusOf(await advanceJob(existing, store, { ...options, client, desk }));
   }
@@ -525,21 +526,6 @@ async function advanceJob(
   if (job.commented) {
     return job;
   }
-  // Before the first code is issued, make sure this task is not already finished and that
-  // no other server holds it. Several servers can each know about the same account.
-  const codeIssued = allSlots(job).some((slot) => Boolean(slot.resetCode));
-  if (!codeIssued && !job.dmSentAt) {
-    const gate = await gateFirstCode(job, options);
-    if (gate.action === "stop") {
-      job.commented = true;
-      job.detail = gate.detail;
-      await persistJob(store, job);
-      return job;
-    }
-    if (gate.action === "wait") {
-      return job;
-    }
-  }
   // Every account must be active before any code is issued, so the DM lists them all at once.
   // Each pass moves every unfinished account forward, so three accounts take about as long as one.
   const slots = allSlots(job);
@@ -561,6 +547,22 @@ async function advanceJob(
     job.detail = slots.length > 1 ? `${ready} of ${slots.length} accounts ready. ${waitingDetail}` : waitingDetail;
     await persistJob(store, job);
     return job;
+  }
+  // Runs once every account is active and before the first code is issued. Only the server
+  // whose claim is created goes on to issue codes and send the DM. Keeping the activation
+  // progress is persisted first, so a wait does not repeat that work on the next tick.
+  if (!slots.some((slot) => Boolean(slot.resetCode)) && !job.dmSentAt) {
+    const gate = await gateFirstCode(job, options);
+    if (gate.action === "stop") {
+      job.commented = true;
+      job.detail = gate.detail;
+      await persistJob(store, job);
+      return job;
+    }
+    if (gate.action === "wait") {
+      await persistJob(store, job);
+      return job;
+    }
   }
   for (const slot of slots) {
     if (slot.resetCode) {
@@ -834,15 +836,36 @@ async function gateFirstCode(
   if (!store) {
     return { action: "proceed" };
   }
-  const key = `ASANA_DM_CLAIM#${job.asanaTaskGid}`;
-  const owner = job.createdAt;
+  // The create is atomic in DynamoDB (attribute_not_exists). Only one server can win it. A
+  // second server that loads the same job gets "stop", even though it has the same createdAt.
+  const key = firstCodeClaimKey(job.asanaTaskGid);
   try {
-    const created = await store.create(key, { owner, claimedAt: new Date().toISOString() });
-    if (created || (await store.get<{ owner?: string }>(key))?.owner === owner) {
+    const created = await store.create(key, {
+      claimedAt: new Date().toISOString(),
+    });
+    if (created) {
       return { action: "proceed" };
     }
   } catch {
     return { action: "wait" };
+  }
+  // If the claiming server crashed before sending the DM, the claim stays until cleared by hand.
+  // Log a warning once a claim is older than 15 minutes so an operator can spot and clear it.
+  try {
+    const existing = await store.get<{ claimedAt?: string }>(key);
+    const claimedMs = existing?.claimedAt ? Date.parse(existing.claimedAt) : Number.NaN;
+    if (Number.isFinite(claimedMs) && Date.now() - claimedMs > STALE_CLAIM_WARN_MS) {
+      console.warn(
+        JSON.stringify({
+          kind: "asana-dm-claim-stale",
+          taskGid: job.asanaTaskGid,
+          claimKey: key,
+          claimedAt: existing?.claimedAt,
+        }),
+      );
+    }
+  } catch {
+    // Logging is best effort; do not turn a stop into a wait.
   }
   return {
     action: "stop",
@@ -850,12 +873,27 @@ async function gateFirstCode(
   };
 }
 
+const STALE_CLAIM_WARN_MS = 15 * 60 * 1000;
+
 function claimStore(options: AsanaCallOptions): SafPocStore | null {
   if (options.claims !== undefined) {
     return options.claims;
   }
   // Only a deployed server shares state between instances. Locally there is one process.
   return process.env.SAF_POC_TABLE_NAME?.trim() ? getSafPocStore() : null;
+}
+
+function firstCodeClaimKey(taskGid: string): string {
+  return `ASANA_DM_CLAIM#${taskGid}`;
+}
+
+// A failed job never reached the DM, so its claim is released before a retry. Otherwise the
+// retry could never win the claim again.
+async function releaseFirstCodeClaim(options: AsanaCallOptions, taskGid: string) {
+  const store = claimStore(options);
+  if (store) {
+    await store.delete(firstCodeClaimKey(taskGid));
+  }
 }
 
 async function failTask(

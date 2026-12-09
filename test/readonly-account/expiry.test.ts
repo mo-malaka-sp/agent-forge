@@ -408,7 +408,7 @@ describe("Saved expiry answers", () => {
       },
       reply,
     });
-    assert.deepEqual(summary, { checked: 1, finished: 1, failed: 0 });
+    assert.deepEqual(summary, { checked: 1, finished: 1, failed: 0, pending: 0 });
     assert.deepEqual(removed, ["id-1", "id-2"]);
     assert.equal(stored(store).removedAt, "2026-12-15T11:00:00.000Z");
     assert.equal(stored(store).answer, undefined);
@@ -450,7 +450,7 @@ describe("Saved expiry answers", () => {
       },
       reply,
     });
-    assert.deepEqual(summary, { checked: 1, finished: 0, failed: 1 });
+    assert.deepEqual(summary, { checked: 1, finished: 0, failed: 1, pending: 0 });
     assert.equal(stored(store).answer, undefined);
     assert.equal(stored(store).removedAt, undefined);
     assert.deepEqual(replies[0], { url: "https://hooks.slack.com/actions/x", text: PROMPT.text, replace: true });
@@ -499,7 +499,7 @@ describe("Saved expiry answers", () => {
       },
       reply,
     });
-    assert.deepEqual(summary, { checked: 1, finished: 0, failed: 1 });
+    assert.deepEqual(summary, { checked: 1, finished: 0, failed: 1, pending: 0 });
     assert.equal(removed, 0);
     assert.equal(stored(store).answer, undefined);
     assert.match(replies[replies.length - 1].text, /Could not finish/);
@@ -536,5 +536,90 @@ describe("Removing when SailPoint has nothing to remove", () => {
     assert.match(result.message, /^Removed `happy\.panda2222@testmail\.identitysoon\.com`\. The account will not sign in again\./);
     assert.match(result.message, /Could not find `brave\.otter3333@testmail\.identitysoon\.com` in SailPoint\./);
     assert.equal(stored(store).removedAt, "2026-12-15T11:00:00.000Z");
+  });
+});
+
+describe("Pending deprovision across ticks", () => {
+  it("keeps the answer pending without burning attempts and re-checks with checkOnly on the next tick", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const t0 = new Date("2026-12-15T11:00:00.000Z");
+    await requestTestDriveAnswer(
+      store,
+      { taskGid: TASK, userId: REQUESTER, action: "deprovision", responseUrl: "https://slack.test/r" },
+      t0,
+    );
+
+    const seenCheckOnly: boolean[] = [];
+    const replies: Array<{ text: string; replace: boolean }> = [];
+    const first = await finishTestDriveAnswers(store, {
+      now: new Date("2026-12-15T11:01:00.000Z"),
+      deprovision: async (_entry, opts) => {
+        seenCheckOnly.push(Boolean(opts?.checkOnly));
+        return "pending";
+      },
+      reply: async (_url, msg, replace) => {
+        replies.push({ text: msg.text, replace });
+      },
+    });
+    assert.deepEqual(first, { checked: 1, finished: 0, failed: 0, pending: 1 });
+    assert.deepEqual(seenCheckOnly, [false, false]);
+    assert.equal(replies.length, 0);
+    assert.equal(stored(store).answer?.startedAt, undefined);
+    assert.equal(stored(store).answer?.attempts, 0);
+    assert.equal(stored(store).answer?.removingAccounts?.length, 2);
+
+    seenCheckOnly.length = 0;
+    const second = await finishTestDriveAnswers(store, {
+      now: new Date("2026-12-15T11:02:00.000Z"),
+      deprovision: async (_entry, opts) => {
+        seenCheckOnly.push(Boolean(opts?.checkOnly));
+        return "removed";
+      },
+      reply: async (_url, msg, replace) => {
+        replies.push({ text: msg.text, replace });
+      },
+    });
+    assert.deepEqual(second, { checked: 1, finished: 1, failed: 0, pending: 0 });
+    assert.deepEqual(seenCheckOnly, [true, true]);
+    assert.equal(replies.length, 1);
+    assert.match(replies[0].text, /Removed/);
+    assert.equal(stored(store).answer, undefined);
+    assert.equal(stored(store).removedAt, "2026-12-15T11:02:00.000Z");
+  });
+
+  it("times out after 10 minutes of pending removal and re-prompts with buttons", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const t0 = new Date("2026-12-15T11:00:00.000Z");
+    const prompt = { text: "Choose", blocks: [{ type: "actions" }] };
+    await requestTestDriveAnswer(
+      store,
+      { taskGid: TASK, userId: REQUESTER, action: "deprovision", responseUrl: "https://slack.test/r", prompt },
+      t0,
+    );
+
+    const replies: Array<{ text: string; replace: boolean }> = [];
+    const first = await finishTestDriveAnswers(store, {
+      now: new Date("2026-12-15T11:00:00.000Z"),
+      deprovision: async () => "pending",
+      reply: async (_url, msg, replace) => {
+        replies.push({ text: msg.text, replace });
+      },
+    });
+    assert.deepEqual(first, { checked: 1, finished: 0, failed: 0, pending: 1 });
+
+    const summary = await finishTestDriveAnswers(store, {
+      now: new Date("2026-12-15T11:10:00.000Z"),
+      deprovision: async () => "pending",
+      reply: async (_url, msg, replace) => {
+        replies.push({ text: msg.text, replace });
+      },
+    });
+    assert.deepEqual(summary, { checked: 1, finished: 0, failed: 1, pending: 0 });
+    assert.equal(stored(store).answer, undefined);
+    assert.equal(replies.length, 2);
+    assert.equal(replies[0].replace, true);
+    assert.match(replies[1].text, /took too long/);
   });
 });

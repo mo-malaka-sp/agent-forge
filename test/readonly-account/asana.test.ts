@@ -2004,6 +2004,61 @@ describe("Asana one sender per task", () => {
     assert.match(stopped?.detail ?? "", /Another server is handling this task/);
   });
 
+  it("issues one code when two servers load the same job at the same createdAt", async () => {
+    // Regression: the old owner check matched on createdAt, which both servers share.
+    const claims = sharedClaims();
+    const { client, calls } = fakeTenant({
+      ...READY_ROUTES,
+      ...WAITING_ACCOUNT,
+      "POST /v2025/generate-password-reset-token/digit": () => ({ digitToken: "261856" }),
+    });
+    const slack = slackFetch();
+    const first = memoryStore([waitingJob()]);
+    const second = memoryStore([waitingJob()]);
+    const shared = {
+      token: "asana-token",
+      client,
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch([], { notes: SLACK_NOTES }) as typeof fetch,
+      slack: slack.options,
+      claims,
+    };
+    await tickAsanaAccounts({ ...shared, store: first });
+    await tickAsanaAccounts({ ...shared, store: second });
+    assert.equal(calls.filter((call) => call.path.includes("generate-password-reset-token")).length, 1);
+    assert.equal(slack.calls.filter((call) => call.method === "chat.postMessage").length, 1);
+    const stopped = (await second.load())[0];
+    assert.match(stopped?.detail ?? "", /Another server is handling this task/);
+  });
+
+  it("keeps the first-code claim when the reset code is refused, so a retry must release it", async () => {
+    const claims = sharedClaims();
+    const { client } = fakeTenant({
+      ...READY_ROUTES,
+      ...WAITING_ACCOUNT,
+      "POST /v2025/generate-password-reset-token/digit": () => ({
+        __httpStatus: 403,
+        message: "Digit token password reset is disabled.",
+      }),
+    });
+    const slack = slackFetch();
+    const store = memoryStore([waitingJob()]);
+    const [status] = await tickAsanaAccounts({
+      token: "asana-token",
+      client,
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch([], { notes: SLACK_NOTES }) as typeof fetch,
+      slack: slack.options,
+      claims,
+      store,
+    });
+    assert.equal(status?.failed, true);
+    assert.notEqual(await claims.get("ASANA_DM_CLAIM#" + TASK_GID), null);
+    assert.equal(slack.calls.filter((call) => call.method === "chat.postMessage").length, 1);
+  });
+
   it("does not issue a code for a task that is already Implemented", async () => {
     const updates: unknown[] = [];
     const { client, calls } = fakeTenant({ ...READY_ROUTES, ...WAITING_ACCOUNT });

@@ -714,6 +714,8 @@ export type RemoveTestAccountOptions = {
   sleep?: (ms: number) => Promise<void>;
   checks?: number;
   intervalMs?: number;
+  // When true, only check whether the account and identity are gone; do not re-send DELETE.
+  checkOnly?: boolean;
 };
 
 // The TestDriveUsers account(s) for one test user: the ones correlated to the identity, plus any
@@ -787,38 +789,47 @@ async function identityStillExists(client: Client, identityId: string): Promise<
   }
 }
 
-export type RemoveTestAccountOutcome = "removed" | "not-found";
+export type RemoveTestAccountOutcome = "removed" | "not-found" | "pending";
 
 // Removes a Test Drive user from the tenant and confirms it is gone. Returns "not-found" when neither
-// the account nor the identity exists, so nothing is reported as removed that was never there. Throws,
-// with the reason, when SailPoint rejects a delete or when something is still there after the checks.
+// the account nor the identity exists, "removed" when confirmed gone, or "pending" when SailPoint
+// accepted the delete but has not finished yet (so a later tick can re-check with checkOnly: true).
+// Throws only when SailPoint rejects a delete or lookup.
 export async function removeTestDriveAccount(
   client: Client,
   input: RemoveTestAccountInput,
   options: RemoveTestAccountOptions = {},
 ): Promise<RemoveTestAccountOutcome> {
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const checks = options.checks ?? 4;
-  const intervalMs = options.intervalMs ?? 2000;
+  // Bounded per-tick wait: 2 checks, 3 seconds apart (~3s) on the first pass, or 1 check on follow-ups.
+  const checks = options.checks ?? (options.checkOnly ? 1 : 2);
+  const intervalMs = options.intervalMs ?? 3000;
   const sourceId = text((await findSource(client, TESTDRIVE_SOURCE_NAME)).id);
 
-  const accounts = await testDriveSourceAccounts(client, sourceId, input);
-  const identityFound = input.identityId ? await identityStillExists(client, input.identityId) : false;
-  if (accounts.length === 0 && !identityFound) {
-    return "not-found";
-  }
-  for (const account of accounts) {
-    await deleteSourceAccount(client, text(account.id));
-  }
-  // Best effort: removing the authoritative account usually removes the identity too. The checks
-  // below decide whether it worked.
-  let identityError = "";
-  if (input.identityId && identityFound) {
-    try {
-      await client.request("DELETE", `/v3/identities/${encodeURIComponent(input.identityId)}`);
-    } catch (error) {
-      if (!(error instanceof SailPointApiError && error.status === 404)) {
-        identityError = error instanceof Error ? error.message : "unknown error";
+  if (!options.checkOnly) {
+    const accounts = await testDriveSourceAccounts(client, sourceId, input);
+    const identityFound = input.identityId ? await identityStillExists(client, input.identityId) : false;
+    if (accounts.length === 0 && !identityFound) {
+      return "not-found";
+    }
+    for (const account of accounts) {
+      await deleteSourceAccount(client, text(account.id));
+    }
+    // Best effort: removing the authoritative account usually removes the identity too. The checks
+    // below decide whether it worked.
+    if (input.identityId && identityFound) {
+      try {
+        await client.request("DELETE", `/v3/identities/${encodeURIComponent(input.identityId)}`);
+      } catch (error) {
+        if (!(error instanceof SailPointApiError && error.status === 404)) {
+          console.warn(
+            JSON.stringify({
+              kind: "test-drive-deprovision-identity-delete",
+              account: input.accountName,
+              error: error instanceof Error ? error.message : "unknown error",
+            }),
+          );
+        }
       }
     }
   }
@@ -827,16 +838,22 @@ export async function removeTestDriveAccount(
     const accountsLeft = (await testDriveSourceAccounts(client, sourceId, input)).length;
     const identityLeft = input.identityId ? await identityStillExists(client, input.identityId) : false;
     if (accountsLeft === 0 && !identityLeft) {
+      console.info(
+        JSON.stringify({
+          kind: "test-drive-deprovision",
+          account: input.accountName,
+          checks: check,
+          checkOnly: Boolean(options.checkOnly),
+          outcome: "removed",
+        }),
+      );
       return "removed";
     }
     if (check < checks) {
       await sleep(intervalMs);
     }
   }
-  throw new Error(
-    `SailPoint accepted the removal, but ${input.accountName} is still there. It can take a minute to finish.` +
-      (identityError ? ` Identity delete said: ${identityError}` : ""),
-  );
+  return "pending";
 }
 
 async function resolveRefs(client: Client): Promise<TenantRefs> {

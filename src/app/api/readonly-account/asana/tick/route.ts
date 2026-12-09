@@ -14,27 +14,31 @@ async function POSTUnscoped(request: Request) {
   if (!workerAuthorized(request.headers.get("x-agentforge-worker"))) {
     return safJson({ error: "Unauthorized." }, 401);
   }
-  // Saved expiry answers go first: they are short, and the requester is waiting on them.
-  let expiry: unknown;
-  try {
-    expiry = await finishTestDriveAnswers(getSafPocStore(), {
-      deprovision: (entry) =>
-        removeTestDriveAccount(sailPointClientForDesk(), {
-          identityId: entry.identityId,
-          accountName: entry.signInName || entry.account,
-        }),
+  // Run the expiry pass and the Asana pass independently so a slow deprovision never blocks
+  // Asana provisioning, and cap deprovisions per tick.
+  const [expiryResult, jobsResult] = await Promise.allSettled([
+    finishTestDriveAnswers(getSafPocStore(), {
+      deprovision: (entry, opts) =>
+        removeTestDriveAccount(
+          sailPointClientForDesk(),
+          {
+            identityId: entry.identityId,
+            accountName: entry.signInName || entry.account,
+          },
+          { checkOnly: opts?.checkOnly },
+        ),
       reply: replyToResponseUrl,
-    });
-  } catch (error) {
-    expiry = { error: error instanceof Error ? error.message : "unknown_error" };
+    }),
+    finishPendingAsanaAccounts(),
+  ]);
+  const expiry =
+    expiryResult.status === "fulfilled"
+      ? expiryResult.value
+      : { error: expiryResult.reason instanceof Error ? expiryResult.reason.message : "unknown_error" };
+  if (jobsResult.status === "rejected") {
+    return safError(jobsResult.reason);
   }
-  try {
-    // The same full pass the desk page runs: finish tracked jobs, pick up tasks in Evaluation
-    // that have no saved job, then advance everything. No browser needs to be open.
-    return safJson({ expiry, jobs: await finishPendingAsanaAccounts() });
-  } catch (error) {
-    return safError(error);
-  }
+  return safJson({ expiry, jobs: jobsResult.value });
 }
 
 export const POST = withFeatureTenant("test-drive", POSTUnscoped);

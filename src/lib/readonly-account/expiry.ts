@@ -61,6 +61,10 @@ export type PendingAnswer = {
   prompt?: { text: string; blocks: unknown[] };
   startedAt?: string;
   attempts: number;
+  // Accounts whose DELETE has already been sent; later ticks check existence only.
+  removingAccounts?: string[];
+  // Set the first time SailPoint leaves a removal pending; used for the 10-minute timeout.
+  removingStartedAt?: string;
 };
 
 export type ExpiryAction = "extend" | "deprovision";
@@ -189,10 +193,11 @@ export function parseExpiryAction(value: string): { action: ExpiryAction; taskGi
   return { action: match[1] as ExpiryAction, taskGid: match[2] };
 }
 
-export type ExpiryDecisionResult = { ok: boolean; message: string };
+export type ExpiryDecisionResult = { ok: boolean; message: string; pending?: boolean };
 
 // What the removal found. "not-found" means SailPoint had neither the account nor the identity.
-export type DeprovisionOutcome = "removed" | "not-found";
+// "pending" means SailPoint accepted the delete and a later tick should re-check existence.
+export type DeprovisionOutcome = "removed" | "not-found" | "pending";
 
 function quotedList(names: string[]): string {
   return names.map((name) => `\`${name}\``).join(", ");
@@ -204,8 +209,8 @@ export async function decideTestDriveExpiry(
   input: { taskGid: string; userId: string; action: ExpiryAction },
   options: {
     now?: Date;
-    // Removes the account and identity from the tenant, and throws unless they are really gone.
-    deprovision: (entry: ExpiryAccount) => Promise<DeprovisionOutcome | void>;
+    // Removes the account and identity from the tenant, or checks existence when checkOnly is true.
+    deprovision: (entry: ExpiryAccount, opts?: { checkOnly?: boolean }) => Promise<DeprovisionOutcome | void>;
   },
 ): Promise<ExpiryDecisionResult> {
   const now = options.now ?? new Date();
@@ -242,15 +247,32 @@ export async function decideTestDriveExpiry(
   }
   const removed: string[] = [];
   const missing: string[] = [];
+  const pending: string[] = [];
+  const alreadyRemoving = new Set(record.answer?.removingAccounts ?? []);
   for (const entry of record.accounts) {
     try {
-      const outcome = await options.deprovision(entry);
-      (outcome === "not-found" ? missing : removed).push(entry.account);
+      const checkOnly = alreadyRemoving.has(entry.account);
+      const outcome = await options.deprovision(entry, { checkOnly });
+      if (outcome === "pending") {
+        pending.push(entry.account);
+        alreadyRemoving.add(entry.account);
+      } else {
+        (outcome === "not-found" ? missing : removed).push(entry.account);
+      }
     } catch (error) {
       const reason = error instanceof Error ? error.message : "SailPoint did not remove the account.";
       const done = removed.length > 0 ? `Removed ${quotedList(removed)}. ` : "";
       return { ok: false, message: `${done}Could not remove ${entry.account}. ${reason} Try again.` };
     }
+  }
+  if (pending.length > 0) {
+    if (record.answer) {
+      await store.put<ExpiryRecord>(key, {
+        ...record,
+        answer: { ...record.answer, removingAccounts: [...alreadyRemoving] },
+      });
+    }
+    return { ok: false, pending: true, message: `Still removing ${quotedList(pending)} from SailPoint.` };
   }
   if (removed.length === 0) {
     // Nothing matched in SailPoint. Say so, rather than tell the requester an account was removed.
@@ -271,6 +293,8 @@ export async function decideTestDriveExpiry(
 // A claimed answer that has not finished after this long is treated as abandoned and tried again.
 const ANSWER_CLAIM_MS = 5 * 60 * 1000;
 const ANSWER_MAX_ATTEMPTS = 3;
+const DEPROVISION_TIMEOUT_MS = 10 * 60 * 1000;
+const MAX_DEPROVISIONS_PER_TICK = 3;
 
 export type AnswerReply = (
   responseUrl: string | undefined,
@@ -322,16 +346,22 @@ export async function finishTestDriveAnswers(
   store: SafPocStore,
   options: {
     now?: Date;
-    deprovision: (entry: ExpiryAccount) => Promise<DeprovisionOutcome | void>;
+    deprovision: (entry: ExpiryAccount, opts?: { checkOnly?: boolean }) => Promise<DeprovisionOutcome | void>;
     reply: AnswerReply;
+    maxPerTick?: number;
   },
-): Promise<{ checked: number; finished: number; failed: number }> {
+): Promise<{ checked: number; finished: number; failed: number; pending: number }> {
   const now = options.now ?? new Date();
+  const maxPerTick = options.maxPerTick ?? MAX_DEPROVISIONS_PER_TICK;
   const documents = await store.list<ExpiryRecord>(EXPIRY_PREFIX);
   let checked = 0;
   let finished = 0;
   let failed = 0;
+  let pending = 0;
   for (const document of documents) {
+    if (checked >= maxPerTick) {
+      break;
+    }
     const record = document.value;
     const answer = record?.answer;
     if (!record || !answer) {
@@ -350,7 +380,16 @@ export async function finishTestDriveAnswers(
     await store.put<ExpiryRecord>(key, { ...record, answer: claimed });
 
     let result: ExpiryDecisionResult;
-    if (claimed.attempts > ANSWER_MAX_ATTEMPTS) {
+    const timedOut =
+      claimed.action === "deprovision" &&
+      Boolean(claimed.removingStartedAt) &&
+      now.getTime() - Date.parse(claimed.removingStartedAt!) >= DEPROVISION_TIMEOUT_MS;
+    if (timedOut) {
+      result = {
+        ok: false,
+        message: "SailPoint took too long to finish removing the account. Try the button again.",
+      };
+    } else if (claimed.attempts > ANSWER_MAX_ATTEMPTS) {
       result = { ok: false, message: "Could not finish. Try the button again." };
     } else {
       try {
@@ -370,6 +409,24 @@ export async function finishTestDriveAnswers(
         );
         result = { ok: false, message: "Something went wrong. Try the button again." };
       }
+    }
+
+    if (result.pending) {
+      // Leave the answer in place for a later tick, with its claim cleared and attempts unchanged.
+      const latest = (await store.get<ExpiryRecord>(key)) ?? record;
+      const latestAnswer = latest.answer ?? claimed;
+      const { startedAt: _started, ...unclaimed } = latestAnswer;
+      void _started;
+      await store.put<ExpiryRecord>(key, {
+        ...latest,
+        answer: {
+          ...unclaimed,
+          attempts: answer.attempts,
+          removingStartedAt: unclaimed.removingStartedAt ?? now.toISOString(),
+        },
+      });
+      pending += 1;
+      continue;
     }
 
     // Clear the answer whatever happened, so the record is not picked up again.
@@ -398,5 +455,5 @@ export async function finishTestDriveAnswers(
       failed += 1;
     }
   }
-  return { checked, finished, failed };
+  return { checked, finished, failed, pending };
 }
