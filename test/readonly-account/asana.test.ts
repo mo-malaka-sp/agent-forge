@@ -483,6 +483,35 @@ describe("Asana test-drive requests", () => {
     );
   });
 
+  it("posts one thread reply that links to the requester's DM, after the DM is accepted", async () => {
+    const stories: unknown[] = [];
+    const updates: unknown[] = [];
+    const { routes } = rememberedAccounts();
+    const { client } = fakeTenant({ ...READY_ROUTES, ...routes });
+    const slack = slackFetch();
+    const notes = `${SLACK_NOTES}\nSlack Thread TS: https://sailpoint.slack.com/archives/C0CFXQTLT6Y/p1796929610958219`;
+    const first = await acceptAsanaTask(TASK_GID, {
+      token: "asana-token",
+      client,
+      store: memoryStore(),
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch(stories, { updates, notes }) as typeof fetch,
+      random: () => 0,
+      slack: slack.options,
+    });
+    assert.equal(first.dmSent, true);
+    assert.equal(
+      slack.calls.map((call) => call.method).join(","),
+      "conversations.open,chat.postMessage,chat.postMessage",
+    );
+    const thread = slack.calls[2]?.body;
+    assert.equal(thread?.channel, "C0CFXQTLT6Y");
+    assert.equal(thread?.thread_ts, "1796929610.958219");
+    assert.match(String(thread?.text), /<@U0AUACHKTDF> .*<https:\/\/sailpoint\.slack\.com\/archives\/D0001\|Open your DM>/);
+    assert.doesNotMatch(String(thread?.text), /happy\.panda|261856|testmail/);
+  });
+
   it("creates a testmail account, writes the fields, and sets Approved", async () => {
     const stories: unknown[] = [];
     const updates: unknown[] = [];

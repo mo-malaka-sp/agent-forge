@@ -24,12 +24,15 @@ export type DmOutcome =
   | "missing_scope"
   | "not_authorized"
   | "slack_unavailable"
-  | "slack_rejected";
+  | "slack_rejected"
+  | "invalid_thread";
 
 export type DmResult = {
   status: DmOutcome;
   detail: string;
   sentAt?: string;
+  // The direct message channel Slack opened for the requester. Set only when a DM was sent.
+  channel?: string;
 };
 
 export type SlackDmOptions = {
@@ -64,6 +67,12 @@ type SlackReply = {
   retryAfterMs?: number;
   channel?: { id?: string };
 };
+
+// The submission message link, as Slack's permalink format gives it. The DM link is built from the
+// same workspace host, so only the channel IDs and the thread timestamp are needed.
+const SLACK_CHANNEL_ID = /^[CG][A-Z0-9]{2,20}$/;
+const SLACK_THREAD_TS = /^\d{10}\.\d{6}$/;
+const SLACK_DM_LINK = /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.slack\.com\/archives\/D[A-Z0-9]{2,20}$/;
 
 // The intake form writes "Slack User ID: <id>" into the task description. Only the
 // plain line is read, so Asana's HTML wrapping cannot split the value.
@@ -291,7 +300,54 @@ async function deliverDm(
     return failure(posted, "chat.postMessage");
   }
   const sentAt = new Date((options.now ?? Date.now)()).toISOString();
-  return { status: "sent", detail: `Slack DM sent at ${sentAt}.`, sentAt };
+  return { status: "sent", detail: `Slack DM sent at ${sentAt}.`, sentAt, channel };
+}
+
+export type ThreadReplyInput = {
+  // The channel and timestamp of the submission message the requester's thread hangs off.
+  channel: string;
+  threadTs: string;
+  slackUserId: string;
+  // Link to the requester's direct message channel, for example https://host/archives/D123.
+  dmLink: string;
+};
+
+// Posts one reply in the submission thread. It names the requester and links to their DM. The
+// thread is visible to the whole channel, so it never carries an email, a username or a code.
+export async function sendTestDriveThreadReply(
+  input: ThreadReplyInput,
+  options: SlackDmOptions = {},
+): Promise<DmResult> {
+  const token = (options.token ?? process.env.SLACK_BOT_TOKEN ?? "").trim();
+  if (!token) {
+    return { status: "missing_slack_credentials", detail: "Slack bot token is not set. The thread reply was not sent." };
+  }
+  const slackUserId = input.slackUserId.trim();
+  if (
+    !SLACK_USER_ID.test(slackUserId) ||
+    !SLACK_CHANNEL_ID.test(input.channel) ||
+    !SLACK_THREAD_TS.test(input.threadTs) ||
+    !SLACK_DM_LINK.test(input.dmLink)
+  ) {
+    return { status: "invalid_thread", detail: "The Slack thread or DM link is not valid. The thread reply was not sent." };
+  }
+  const text = `<@${slackUserId}> Your SAF Test Drive access details were sent by direct message. <${input.dmLink}|Open your DM>`;
+  const posted = await callWithRetry(
+    token,
+    "chat.postMessage",
+    {
+      channel: input.channel,
+      thread_ts: input.threadTs,
+      text,
+      unfurl_links: false,
+      unfurl_media: false,
+    },
+    options,
+  );
+  if (!posted.ok) {
+    return failure(posted, "chat.postMessage");
+  }
+  return { status: "sent", detail: "Slack thread reply posted." };
 }
 
 function failure(reply: SlackReply, method: string): DmResult {

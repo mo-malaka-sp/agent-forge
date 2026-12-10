@@ -21,6 +21,7 @@ import {
   type SlackDmOptions,
   sendDeclineDm,
   sendTestDriveDm,
+  sendTestDriveThreadReply,
   slackUserIdFromNotes,
 } from "@/lib/readonly-account/slack-dm";
 import { SailPointApiError } from "@/lib/saf-poc/sailpoint";
@@ -93,6 +94,10 @@ export type AsanaAccountJob = {
   // Set once Slack accepts the DM. A saved job with this value is never sent again.
   dmSentAt?: string;
   dmError?: string;
+  // The requester's direct message channel, from the first DM Slack accepts. Used for the thread link.
+  dmChannel?: string;
+  // Set once the reply in the submission thread is posted. The reply is posted at most once per task.
+  threadRepliedAt?: string;
   // Accounts 2 and 3 when the request names more than one customer email.
   companions?: AccountSlot[];
   identityId?: string | null;
@@ -843,6 +848,7 @@ async function deliverDm(
       break;
     }
     slot.dmSentAt = result.sentAt;
+    job.dmChannel = result.channel ?? job.dmChannel;
     job.dmError = "";
     await persistJob(options.store, job);
   }
@@ -890,6 +896,9 @@ async function deliverDm(
       );
     }
   }
+  if (delivery.status === "sent") {
+    await postThreadReplyOnce(job, notes, options);
+  }
   console.log(
     JSON.stringify({
       timestamp: new Date().toISOString(),
@@ -911,6 +920,70 @@ async function deliverDm(
     job.dmError = `${job.dmError ?? ""} ${reason}`.trim();
     await persistJob(options.store, job);
   }
+}
+
+// The Workflow Builder writes the submission message link into the task as "Slack Thread TS: <link>".
+// The POC uses the same line. Only a full Slack permalink is accepted; anything else is no thread.
+const SLACK_THREAD_LINE = /^\s*Slack Thread TS:[ \t]*(\S+)\s*$/im;
+const SLACK_PERMALINK = /^https:\/\/([a-z0-9-]+(?:\.[a-z0-9-]+)*\.slack\.com)\/archives\/([CG][A-Z0-9]+)\/p(\d{16})(?:\?\S*)?$/;
+
+export type SlackThread = { host: string; channel: string; threadTs: string };
+
+// The submission thread for this task, or null when the task has no valid link.
+export function slackThreadFromNotes(notes: string): SlackThread | null {
+  const url = notes.match(SLACK_THREAD_LINE)?.[1] ?? "";
+  const match = url.match(SLACK_PERMALINK);
+  if (!match) {
+    return null;
+  }
+  const digits = match[3] ?? "";
+  return {
+    host: match[1] ?? "",
+    channel: match[2] ?? "",
+    threadTs: `${digits.slice(0, 10)}.${digits.slice(10)}`,
+  };
+}
+
+// Posts the thread reply once, after the DMs are accepted. It is best effort: a failure is logged,
+// and the DMs and the job result stay as they are, because the requester still has the DM.
+async function postThreadReplyOnce(
+  job: AsanaAccountJob,
+  notes: string,
+  options: AsanaCallOptions & { store: JobStore },
+) {
+  if (job.threadRepliedAt) {
+    return;
+  }
+  const logThread = (status: string) =>
+    console.log(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        taskGid: job.asanaTaskGid,
+        kind: "thread-reply",
+        status,
+      }),
+    );
+  const thread = slackThreadFromNotes(notes);
+  if (!thread || !job.dmChannel) {
+    logThread(thread ? "no-dm-channel" : "no-thread-link");
+    return;
+  }
+  const result = await sendTestDriveThreadReply(
+    {
+      channel: thread.channel,
+      threadTs: thread.threadTs,
+      slackUserId: slackUserIdFromNotes(notes),
+      dmLink: `https://${thread.host}/archives/${job.dmChannel}`,
+    },
+    options.slack,
+  );
+  if (result.status !== "sent") {
+    logThread(result.status);
+    return;
+  }
+  job.threadRepliedAt = new Date().toISOString();
+  await persistJob(options.store, job);
+  logThread("sent");
 }
 
 // Sends the code again for a task that is already Implemented. Use it only when the
