@@ -19,6 +19,7 @@ import {
   leadSeFromAsanaTask,
   contactEmailsFromNotes,
   customerEmailMapFromNotes,
+  loadExpiryTaskContext,
   customerEmailsFor,
   customerNameFromNotes,
   intakeFromNotes,
@@ -1842,6 +1843,65 @@ CUSTOMER_EMAIL: none (SANDBOX_ACCOUNT: luis.stone)
     ]);
     const edited = notes.replace("a@x.test, b@x.test", "c@x.test");
     assert.deepEqual(customerEmailsFor(edited), ["a@x.test", "b@x.test"]);
+  });
+});
+
+describe("Expiry task context from Asana", () => {
+  // Asana returns only the fields that opt_fields asks for, so notes are missing unless requested.
+  const NOTES = `Prospect/Customer: Acme Corp\n${withCustomerEmailBlock("Slack User ID: U0AUACHKTDF", [
+    { email: "buyer@acme.example", username: "happy.panda2222" },
+  ])}`;
+
+  function asanaTaskFetch(notes: string | null) {
+    const requests: string[] = [];
+    const fetchImpl = (async (url: string | URL | Request) => {
+      const target = new URL(String(url));
+      if (!target.pathname.endsWith(`/tasks/${TASK_GID}`)) {
+        return new Response("unexpected", { status: 404 });
+      }
+      requests.push(target.searchParams.get("opt_fields") ?? "");
+      const task: Record<string, unknown> = { name: "SAF Test Drive Request - Acme Corp" };
+      if (notes !== null && target.searchParams.get("opt_fields")?.split(",").includes("notes")) {
+        task.notes = notes;
+      }
+      return Response.json({ data: task });
+    }) as typeof fetch;
+    return { fetchImpl, requests };
+  }
+
+  async function withWarnings<T>(run: () => Promise<T>): Promise<{ result: T; warnings: string[] }> {
+    const original = console.warn;
+    const warnings: string[] = [];
+    console.warn = (message?: unknown) => {
+      warnings.push(String(message));
+    };
+    try {
+      return { result: await run(), warnings };
+    } finally {
+      console.warn = original;
+    }
+  }
+
+  it("reads the customer name and account emails from the real task fetch", async () => {
+    const { fetchImpl, requests } = asanaTaskFetch(NOTES);
+    const context = await loadExpiryTaskContext(TASK_GID, {
+      token: "asana-token",
+      fetchImpl,
+      desk: testDesk(),
+    });
+    assert.ok(requests[0]?.split(",").includes("notes"));
+    assert.equal(context.customerName, "Acme Corp");
+    assert.deepEqual(context.emailByAccount, { "happy.panda2222": "buyer@acme.example" });
+  });
+
+  it("logs a warning, and returns no name or emails, when the task has no notes", async () => {
+    const { fetchImpl } = asanaTaskFetch(null);
+    const { result, warnings } = await withWarnings(() =>
+      loadExpiryTaskContext(TASK_GID, { token: "asana-token", fetchImpl, desk: testDesk() }),
+    );
+    assert.equal(result.customerName, "");
+    assert.deepEqual(result.emailByAccount, {});
+    assert.ok(warnings.some((line) => line.includes("expiry-context-no-notes")));
   });
 });
 

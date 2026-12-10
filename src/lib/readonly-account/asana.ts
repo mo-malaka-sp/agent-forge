@@ -697,8 +697,13 @@ export async function loadExpiryTaskContext(
 ): Promise<ExpiryTaskContext> {
   const desk = options.desk ?? (await loadAsanaDesk());
   const token = asanaAccessToken(options.token, desk);
-  const task = await fetchAsanaTask(asanaTaskGid(taskGid), token, options.fetchImpl ?? fetch);
+  // The notes are not in the default field list, so the task must be read with them.
+  const task = await fetchAsanaTask(asanaTaskGid(taskGid), token, options.fetchImpl ?? fetch, true);
   const notes = task.notes ?? "";
+  if (!notes.trim()) {
+    // Without notes there is no name and no mapping, so the prompt goes out with account names only.
+    console.warn(JSON.stringify({ kind: "expiry-context-no-notes", taskGid }));
+  }
   return {
     customerName: customerNameFromNotes(notes),
     emailByAccount: customerEmailMapFromNotes(notes),
