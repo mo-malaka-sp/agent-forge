@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  declineDmText,
+  declineThreadText,
   expiryAnswerMessage,
   expiryPromptMessage,
-  sendDeclineDm,
+  sendDeclineThreadReply,
   sendTestDriveDm,
   slackUserIdFromNotes,
   testDriveDmMessage,
@@ -178,37 +178,50 @@ describe("Test Drive DM", () => {
   });
 });
 
-describe("Decline DM", () => {
-  it("sends the reason to the requester", async () => {
+describe("Decline notice", () => {
+  it("posts the reason in the submission thread, with no DM", async () => {
     const slack = fakeSlack();
-    const result = await sendDeclineDm({ slackUserId: "U0AUACHKTDF", reason: "Tenant unavailable." }, slack.options);
+    const result = await sendDeclineThreadReply(
+      { channel: "C0CFXQTLT6Y", threadTs: "1796929610.958219", slackUserId: "U0AUACHKTDF", reason: "Tenant unavailable." },
+      slack.options,
+    );
     assert.equal(result.status, "sent");
-    const text = String(slack.calls[1]?.body.text);
+    assert.deepEqual(
+      slack.calls.map((call) => call.method),
+      ["chat.postMessage"],
+    );
+    assert.equal(slack.calls[0]?.body.channel, "C0CFXQTLT6Y");
+    assert.equal(slack.calls[0]?.body.thread_ts, "1796929610.958219");
+    const text = String(slack.calls[0]?.body.text);
     assert.match(text, /Hi <@U0AUACHKTDF>,/);
     assert.match(text, /- Status: DECLINED/);
     assert.match(text, /- Reason: Tenant unavailable\./);
+    assert.doesNotMatch(text, /Next Steps|saf-testdrive-requests/);
   });
 
   it("escapes Slack control characters so a reason cannot create a mention or link", () => {
-    const text = declineDmText({ slackUserId: "U0AUACHKTDF", reason: "Bad <!channel> & <@U999> <https://evil>" });
+    const text = declineThreadText({ slackUserId: "U0AUACHKTDF", reason: "Bad <!channel> & <@U999> <https://evil>" });
     assert.match(text, /Reason: Bad &lt;!channel&gt; &amp; &lt;@U999&gt; &lt;https:\/\/evil&gt;/);
     assert.doesNotMatch(text, /<!channel>|<@U999>/);
   });
 
   it("keeps the reason on one line and caps its length", () => {
-    const text = declineDmText({ slackUserId: "U0AUACHKTDF", reason: `line one\nline two ${"x".repeat(600)}` });
+    const text = declineThreadText({ slackUserId: "U0AUACHKTDF", reason: `line one\nline two ${"x".repeat(600)}` });
     const reasonLine = text.split("\n").find((line) => line.startsWith("- Reason: ")) ?? "";
     assert.match(reasonLine, /^- Reason: line one line two x+$/);
     assert.ok(reasonLine.length <= "- Reason: ".length + 400);
   });
 
   it("falls back to a plain message when the reason is empty", () => {
-    assert.match(declineDmText({ slackUserId: "U0AUACHKTDF", reason: "  " }), /Reason: No specific reason provided\./);
+    assert.match(declineThreadText({ slackUserId: "U0AUACHKTDF", reason: "  " }), /Reason: No specific reason provided\./);
   });
 
   it("does not call Slack when the requester has no valid ID", async () => {
     const slack = fakeSlack();
-    const result = await sendDeclineDm({ slackUserId: "INVALID", reason: "x" }, slack.options);
+    const result = await sendDeclineThreadReply(
+      { channel: "C0CFXQTLT6Y", threadTs: "1796929610.958219", slackUserId: "INVALID", reason: "x" },
+      slack.options,
+    );
     assert.equal(result.status, "invalid_slack_user");
     assert.equal(slack.calls.length, 0);
   });

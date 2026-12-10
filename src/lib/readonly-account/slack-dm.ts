@@ -25,7 +25,8 @@ export type DmOutcome =
   | "not_authorized"
   | "slack_unavailable"
   | "slack_rejected"
-  | "invalid_thread";
+  | "invalid_thread"
+  | "no_thread";
 
 export type DmResult = {
   status: DmOutcome;
@@ -124,7 +125,8 @@ function escapeSlack(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-export function declineDmText(input: { slackUserId: string; reason: string }): string {
+// The decline notice for the submission thread. Every decline is posted there, not sent as a DM.
+export function declineThreadText(input: { slackUserId: string; reason: string }): string {
   const reason = escapeSlack(input.reason.replace(/\s+/g, " ").trim().slice(0, MAX_REASON_LENGTH));
   return [
     "SAF Test Drive Request Update",
@@ -135,8 +137,6 @@ export function declineDmText(input: { slackUserId: string; reason: string }): s
     "",
     "- Status: DECLINED",
     `- Reason: ${reason || "No specific reason provided."}`,
-    "",
-    "Next Steps: Please follow up with the team in #saf-testdrive-requests if you need assistance or believe this was declined in error.",
   ].join("\n");
 }
 
@@ -236,11 +236,17 @@ export async function sendTestDriveDm(input: TestDriveDm, options: SlackDmOption
   return deliverDm(input.slackUserId, () => [testDriveDmMessage(input)], options);
 }
 
-export async function sendDeclineDm(
-  input: { slackUserId: string; reason: string },
+// Posts the decline notice in the submission thread, mentioning the requester.
+export async function sendDeclineThreadReply(
+  input: { channel: string; threadTs: string; slackUserId: string; reason: string },
   options: SlackDmOptions = {},
 ): Promise<DmResult> {
-  return deliverDm(input.slackUserId, () => [{ text: declineDmText(input) }], options);
+  const slackUserId = input.slackUserId.trim();
+  if (!SLACK_USER_ID.test(slackUserId)) {
+    return { status: "invalid_slack_user", detail: "The task has no valid Slack User ID. The decline was not posted." };
+  }
+  const text = declineThreadText({ slackUserId, reason: input.reason });
+  return postThreadMessage({ channel: input.channel, threadTs: input.threadTs, text }, options);
 }
 
 export async function sendExpiryPromptDm(
@@ -312,33 +318,25 @@ export type ThreadReplyInput = {
   dmLink: string;
 };
 
-// Posts one reply in the submission thread. It names the requester and links to their DM. The
-// thread is visible to the whole channel, so it never carries an email, a username or a code.
-export async function sendTestDriveThreadReply(
-  input: ThreadReplyInput,
-  options: SlackDmOptions = {},
-): Promise<DmResult> {
+export type ThreadMessage = { channel: string; threadTs: string; text: string };
+
+// Posts one message in a submission thread. Callers build the text, so no caller can post a value
+// the thread should not show.
+export async function postThreadMessage(message: ThreadMessage, options: SlackDmOptions = {}): Promise<DmResult> {
   const token = (options.token ?? process.env.SLACK_BOT_TOKEN ?? "").trim();
   if (!token) {
-    return { status: "missing_slack_credentials", detail: "Slack bot token is not set. The thread reply was not sent." };
+    return { status: "missing_slack_credentials", detail: "Slack bot token is not set. The thread message was not sent." };
   }
-  const slackUserId = input.slackUserId.trim();
-  if (
-    !SLACK_USER_ID.test(slackUserId) ||
-    !SLACK_CHANNEL_ID.test(input.channel) ||
-    !SLACK_THREAD_TS.test(input.threadTs) ||
-    !SLACK_DM_LINK.test(input.dmLink)
-  ) {
-    return { status: "invalid_thread", detail: "The Slack thread or DM link is not valid. The thread reply was not sent." };
+  if (!SLACK_CHANNEL_ID.test(message.channel) || !SLACK_THREAD_TS.test(message.threadTs)) {
+    return { status: "invalid_thread", detail: "The Slack thread is not valid. The thread message was not sent." };
   }
-  const text = `<@${slackUserId}> Your SAF Test Drive access details were sent by direct message. <${input.dmLink}|Open your DM>`;
   const posted = await callWithRetry(
     token,
     "chat.postMessage",
     {
-      channel: input.channel,
-      thread_ts: input.threadTs,
-      text,
+      channel: message.channel,
+      thread_ts: message.threadTs,
+      text: message.text,
       unfurl_links: false,
       unfurl_media: false,
     },
@@ -347,7 +345,21 @@ export async function sendTestDriveThreadReply(
   if (!posted.ok) {
     return failure(posted, "chat.postMessage");
   }
-  return { status: "sent", detail: "Slack thread reply posted." };
+  return { status: "sent", detail: "Slack thread message posted." };
+}
+
+// Posts the credentials reply in the submission thread. It names the requester and links to their DM.
+// The thread is visible to the whole channel, so it never carries an email, a username or a code.
+export async function sendTestDriveThreadReply(
+  input: ThreadReplyInput,
+  options: SlackDmOptions = {},
+): Promise<DmResult> {
+  const slackUserId = input.slackUserId.trim();
+  if (!SLACK_USER_ID.test(slackUserId) || !SLACK_DM_LINK.test(input.dmLink)) {
+    return { status: "invalid_thread", detail: "The Slack user or DM link is not valid. The thread reply was not sent." };
+  }
+  const text = `<@${slackUserId}> Your SAF Test Drive access details were sent by direct message. <${input.dmLink}|Open your DM>`;
+  return postThreadMessage({ channel: input.channel, threadTs: input.threadTs, text }, options);
 }
 
 function failure(reply: SlackReply, method: string): DmResult {

@@ -19,7 +19,7 @@ import {
 import {
   type DmResult,
   type SlackDmOptions,
-  sendDeclineDm,
+  sendDeclineThreadReply,
   sendTestDriveDm,
   sendTestDriveThreadReply,
   slackUserIdFromNotes,
@@ -1260,7 +1260,18 @@ export async function notifyDeclinedTask(
   } catch {
     // Without the notes there is no Slack User ID, and the result says so.
   }
-  const result = await sendDeclineDm({ slackUserId: slackUserIdFromNotes(notes), reason }, options.slack);
+  // Every decline is posted in the submission thread. Without a thread link there is nowhere to post,
+  // so the notice is logged and the Asana comment stays as the record.
+  const thread = slackThreadFromNotes(notes);
+  const result: DmResult = thread
+    ? await sendDeclineThreadReply(
+        { channel: thread.channel, threadTs: thread.threadTs, slackUserId: slackUserIdFromNotes(notes), reason },
+        options.slack,
+      )
+    : {
+        status: "no_thread",
+        detail: "The task has no Slack thread link, so the decline was not posted in Slack. The Asana comment holds the reason.",
+      };
   console.log(
     JSON.stringify({
       timestamp: new Date().toISOString(),
@@ -1274,7 +1285,7 @@ export async function notifyDeclinedTask(
     try {
       await commentAsanaOnce(
         taskGid,
-        `SAF Test Drive\nThe decline notice was not delivered by Slack DM at ${at}. ${result.detail}`,
+        `SAF Test Drive\nThe decline notice was not posted in Slack at ${at}. ${result.detail}`,
         token,
         fetchImpl,
       );

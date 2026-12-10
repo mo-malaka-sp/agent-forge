@@ -122,6 +122,9 @@ function waitingJob(): AsanaAccountJob {
 
 // The intake form writes this line into the task description.
 const SLACK_NOTES = "Slack User ID: U0AUACHKTDF";
+// The same task with the submission thread link that the Workflow Builder writes. Declines are posted
+// in this thread, so the decline tests use it.
+const SLACK_NOTES_IN_THREAD = `${SLACK_NOTES}\nSlack Thread TS: https://sailpoint.slack.com/archives/C0CFXQTLT6Y/p1796929610958219`;
 
 type SlackCall = { method: string; body: Record<string, unknown> };
 
@@ -953,7 +956,8 @@ CUSTOMER_EMAIL: none (SANDBOX_ACCOUNT: happy.panda2222)
 --- FULFILLMENT DETAILS ---
 TENANT_LINK: https://beta-25503.identitynow-demo.com
 SANDBOX_ACCOUNT: luis.stone@example.com
-INITIAL_PASSWORD: 261856`;
+INITIAL_PASSWORD: 261856
+Slack Thread TS: https://sailpoint.slack.com/archives/C0CFXQTLT6Y/p1796929610958219`;
     const slack = slackFetch();
     const [status] = await tickAsanaAccounts({
       token: "asana-token",
@@ -964,11 +968,12 @@ INITIAL_PASSWORD: 261856`;
       fetchImpl: asanaFetch(stories, { updates, notes: existing }) as typeof fetch,
       slack: slack.options,
     });
-    assert.equal(slack.calls.map((call) => call.method).join(","), "conversations.open,chat.postMessage");
-    assert.deepEqual(slack.calls[0]?.body, { users: "U0AUACHKTDF" });
-    assert.match(String(slack.calls[1]?.body.text), /Status: DECLINED/);
-    assert.match(String(slack.calls[1]?.body.text), /Reason: Reset code was not issued/);
-    assert.match(status?.dmDetail ?? "", /^Decline notice: Slack DM sent/);
+    assert.equal(slack.calls.map((call) => call.method).join(","), "chat.postMessage");
+    assert.equal(slack.calls[0]?.body.channel, "C0CFXQTLT6Y");
+    assert.equal(slack.calls[0]?.body.thread_ts, "1796929610.958219");
+    assert.match(String(slack.calls[0]?.body.text), /Status: DECLINED/);
+    assert.match(String(slack.calls[0]?.body.text), /Reason: Reset code was not issued/);
+    assert.match(status?.dmDetail ?? "", /^Decline notice: Slack thread message posted\./);
     assert.equal(status?.failed, true);
     assert.match(status?.detail ?? "", /Reset code was not issued/);
     assert.match(JSON.stringify(stories[0]), /Reset code was not issued/);
@@ -1676,7 +1681,9 @@ describe("Asana intake: MNDA and up to three emails", () => {
       desk: testDesk(),
       fetchImpl: asanaFetch(stories, {
         updates,
-        notes: withIntake("MNDA Signed?: No\nMain Contact Email(s): a.one@example.com"),
+        notes: withIntake(
+          "MNDA Signed?: No\nMain Contact Email(s): a.one@example.com\nSlack Thread TS: https://sailpoint.slack.com/archives/C0CFXQTLT6Y/p1796929610958219",
+        ),
       }) as typeof fetch,
       random: () => 0,
       slack: slack.options,
@@ -2090,24 +2097,24 @@ describe("Asana decline notice", () => {
     }),
   };
 
-  it("keeps the task Declined and comments when the decline DM cannot be delivered", async () => {
+  it("keeps the task Declined and comments when the decline cannot be posted in the thread", async () => {
     const stories: unknown[] = [];
     const updates: unknown[] = [];
     const { client } = fakeTenant({ ...READY_ROUTES, ...WAITING_ACCOUNT, ...refused });
-    const slack = slackFetch({ open: { ok: false, error: "user_not_found" } });
+    const slack = slackFetch({ post: { ok: false, error: "channel_not_found" } });
     const [status] = await tickAsanaAccounts({
       token: "asana-token",
       client,
       store: memoryStore([waitingJob()]),
       projectGid: "project-1",
       desk: testDesk(),
-      fetchImpl: asanaFetch(stories, { updates, notes: SLACK_NOTES }) as typeof fetch,
+      fetchImpl: asanaFetch(stories, { updates, notes: SLACK_NOTES_IN_THREAD }) as typeof fetch,
       slack: slack.options,
     });
     assert.equal(status?.failed, true);
     assert.deepEqual(updates.at(-1), { data: { custom_fields: { "field-status": "opt-declined" } } });
     assert.equal(stories.length, 2);
-    assert.match(JSON.stringify(stories[1]), /decline notice was not delivered/);
+    assert.match(JSON.stringify(stories[1]), /decline notice was not posted in Slack/);
   });
 
   it("does not send a decline DM when the task could not be set to Declined", async () => {
@@ -2132,18 +2139,33 @@ describe("Asana decline notice", () => {
     assert.equal(slack.calls.length, 0);
   });
 
-  it("sends the decline DM for a failure reported outside the job", async () => {
+  it("posts the decline in the thread for a failure reported outside the job", async () => {
     const slack = slackFetch();
     const stories: unknown[] = [];
     const result = await notifyDeclinedTask(TASK_GID, "SailPoint API returned HTTP 503 for POST /accounts/v1.", {
       token: "asana-token",
       desk: testDesk(),
-      fetchImpl: asanaFetch(stories, { notes: SLACK_NOTES }) as typeof fetch,
+      fetchImpl: asanaFetch(stories, { notes: SLACK_NOTES_IN_THREAD }) as typeof fetch,
       slack: slack.options,
     });
     assert.equal(result.status, "sent");
-    assert.match(String(slack.calls[1]?.body.text), /HTTP 503/);
+    assert.equal(slack.calls.length, 1);
+    assert.match(String(slack.calls[0]?.body.text), /HTTP 503/);
     assert.equal(stories.length, 0);
+  });
+
+  it("sends no DM and no thread message when the task has no thread link, and notes it on the task", async () => {
+    const slack = slackFetch();
+    const stories: unknown[] = [];
+    const result = await notifyDeclinedTask(TASK_GID, "No reason.", {
+      token: "asana-token",
+      desk: testDesk(),
+      fetchImpl: asanaFetch(stories, { notes: SLACK_NOTES }) as typeof fetch,
+      slack: slack.options,
+    });
+    assert.equal(result.status, "no_thread");
+    assert.equal(slack.calls.length, 0);
+    assert.match(JSON.stringify(stories[0]), /decline notice was not posted in Slack/);
   });
 
   it("notes on the task that a decline cannot be sent when there is no Slack User ID", async () => {
@@ -2152,12 +2174,14 @@ describe("Asana decline notice", () => {
     const result = await notifyDeclinedTask(TASK_GID, "No reason.", {
       token: "asana-token",
       desk: testDesk(),
-      fetchImpl: asanaFetch(stories, { notes: "Requester: Mo" }) as typeof fetch,
+      fetchImpl: asanaFetch(stories, {
+        notes: "Requester: Mo\nSlack Thread TS: https://sailpoint.slack.com/archives/C0CFXQTLT6Y/p1796929610958219",
+      }) as typeof fetch,
       slack: slack.options,
     });
     assert.equal(result.status, "invalid_slack_user");
     assert.equal(slack.calls.length, 0);
-    assert.match(JSON.stringify(stories[0]), /decline notice was not delivered/);
+    assert.match(JSON.stringify(stories[0]), /decline notice was not posted in Slack/);
   });
 });
 
@@ -2388,7 +2412,7 @@ describe("Asana one sender per task", () => {
       client,
       projectGid: "project-1",
       desk: testDesk(),
-      fetchImpl: asanaFetch([], { notes: SLACK_NOTES }) as typeof fetch,
+      fetchImpl: asanaFetch([], { notes: SLACK_NOTES_IN_THREAD }) as typeof fetch,
       slack: slack.options,
       claims,
       store,
