@@ -292,6 +292,48 @@ describe("Expiry prompt", () => {
     assert.match(message.text, /reached 10 business days/);
   });
 
+  it("names the customer and shows each account's email beside it", () => {
+    const message = expiryPromptMessage({
+      slackUserId: "U0AUACHKTDF",
+      taskGid: "1214567890123456",
+      customerName: "Acme Corp",
+      accounts: [
+        { account: "a.one@testmail.identitysoon.com", email: "buyer@acme.example" },
+        { account: "b.two@testmail.identitysoon.com" },
+      ],
+    });
+    const section = JSON.stringify(message.blocks);
+    assert.ok(section.includes("for *Acme Corp* reached 10 business days"));
+    assert.ok(section.includes("- `a.one@testmail.identitysoon.com` (buyer@acme.example)"));
+    assert.ok(section.includes("- `b.two@testmail.identitysoon.com`"));
+    assert.match(message.text, /for Acme Corp/);
+  });
+
+  it("escapes the customer name and email so form text cannot create a mention or link", () => {
+    const message = expiryPromptMessage({
+      slackUserId: "U0AUACHKTDF",
+      taskGid: "1214567890123456",
+      customerName: "<!channel> <https://evil.example|x>",
+      accounts: [{ account: "a.one@testmail.identitysoon.com", email: "<@U0ATTACKER>@acme.example" }],
+    });
+    const section = JSON.stringify(message.blocks);
+    assert.equal(section.includes("<!channel>"), false);
+    assert.equal(section.includes("<https://evil"), false);
+    assert.equal(section.includes("<@U0ATTACKER>"), false);
+  });
+
+  it("still accepts plain account names, with no customer name or email", () => {
+    const message = expiryPromptMessage({
+      slackUserId: "U0AUACHKTDF",
+      taskGid: "1214567890123456",
+      accounts: ["a.one@testmail.identitysoon.com"],
+    });
+    const section = JSON.stringify(message.blocks);
+    assert.ok(section.includes("- `a.one@testmail.identitysoon.com`"));
+    assert.equal(section.includes(" for *"), false);
+    assert.match(message.text, /^SAF Test Drive account expiry: a\.one/);
+  });
+
   it("replaces an answered prompt with the outcome and no buttons", () => {
     const message = expiryAnswerMessage({
       slackUserId: "U0AUACHKTDF",

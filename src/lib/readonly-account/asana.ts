@@ -35,7 +35,7 @@ import {
   type TenantRefs,
   type TestUser,
 } from "@/lib/readonly-account/tenant";
-import { recordTestDriveAccounts } from "@/lib/readonly-account/expiry";
+import { recordTestDriveAccounts, type ExpiryTaskContext } from "@/lib/readonly-account/expiry";
 
 type SailClient = ReturnType<typeof sailPointClientForDesk>;
 
@@ -551,19 +551,22 @@ async function advanceJob(
     await persistJob(store, job);
     return job;
   }
-  // Runs once every account is active and before the first code is issued. Only the server
-  // whose claim is created goes on to issue codes and send the DM. Keeping the activation
-  // progress is persisted first, so a wait does not repeat that work on the next tick.
-  if (!slots.some((slot) => Boolean(slot.resetCode)) && !job.dmSentAt) {
+  // Runs once every account is active, whether or not some codes already exist. A server that
+  // loads a job part-way through issuing codes must not issue the rest, so it stops here. Only
+  // the server whose first-code claim is created goes on to issue codes and send the DM.
+  if (!job.dmSentAt) {
+    const hasCodes = slots.some((slot) => Boolean(slot.resetCode));
     const gate = await gateFirstCode(job, options);
     if (gate.action === "stop") {
-      job.commented = true;
-      job.detail = gate.detail;
-      await persistJob(store, job);
+      await saveStopOnStoredCopy(store, job, gate.detail);
       return job;
     }
     if (gate.action === "wait") {
-      await persistJob(store, job);
+      // A copy that already has codes is not written back, so it cannot overwrite the other
+      // server's saves. Activation progress is saved only when there are no codes yet.
+      if (!hasCodes) {
+        await persistJob(store, job);
+      }
       return job;
     }
   }
@@ -667,6 +670,39 @@ export function customerEmailsFor(notes: string): string[] {
     .map((line) => line.match(/^\s*CUSTOMER_EMAIL:\s*(\S+)/)?.[1] ?? null)
     .filter((value): value is string => value !== null)
     .map((value) => (value === "none" ? "" : value));
+}
+
+// The customer email for each sandbox account, keyed by lowercase account name. Accounts with no
+// email ("none") are left out. A task without the block has no mapping, so no emails are shown.
+export function customerEmailMapFromNotes(notes: string): Record<string, string> {
+  const start = notes.indexOf(CUSTOMER_EMAILS_START);
+  const end = start >= 0 ? notes.indexOf(CUSTOMER_EMAILS_END, start) : -1;
+  const map: Record<string, string> = {};
+  if (start < 0 || end < 0) {
+    return map;
+  }
+  for (const line of notes.slice(start + CUSTOMER_EMAILS_START.length, end).split("\n")) {
+    const match = line.match(/^\s*CUSTOMER_EMAIL:\s*(\S+)\s*\(SANDBOX_ACCOUNT:\s*([^)\s]+)\s*\)/);
+    if (match && match[1] !== "none") {
+      map[match[2]!.toLowerCase()] = match[1]!;
+    }
+  }
+  return map;
+}
+
+// Reads the customer name and the account emails from the Asana task, for the expiry prompt.
+export async function loadExpiryTaskContext(
+  taskGid: string,
+  options: { token?: string; fetchImpl?: typeof fetch; desk?: AsanaDeskConfig } = {},
+): Promise<ExpiryTaskContext> {
+  const desk = options.desk ?? (await loadAsanaDesk());
+  const token = asanaAccessToken(options.token, desk);
+  const task = await fetchAsanaTask(asanaTaskGid(taskGid), token, options.fetchImpl ?? fetch);
+  const notes = task.notes ?? "";
+  return {
+    customerName: customerNameFromNotes(notes),
+    emailByAccount: customerEmailMapFromNotes(notes),
+  };
 }
 
 // Writes the mapping block, replacing any earlier one. Text outside the blocks is kept.
@@ -912,6 +948,20 @@ export async function resendAsanaDm(taskGid: string, options: AsanaCallOptions =
 }
 
 type FirstCodeGate = { action: "proceed" } | { action: "stop"; detail: string } | { action: "wait" };
+
+// A server that stops because another server holds the job saves only its stop onto the stored
+// copy. Its own copy may be older than the other server's saves, so it must not write the whole
+// job back and erase the codes or the sent state that the other server saved.
+async function saveStopOnStoredCopy(store: JobStore, job: AsanaAccountJob, detail: string) {
+  job.commented = true;
+  job.detail = detail;
+  const latest = (await store.load()).find((item) => item.asanaTaskGid === job.asanaTaskGid);
+  if (latest && !latest.commented) {
+    latest.commented = true;
+    latest.detail = detail;
+    await persistJob(store, latest);
+  }
+}
 
 // A task that is already Implemented gets no new code, even if a server finds its account
 // in the tenant with no local job. The claim stops two servers from both sending the code.

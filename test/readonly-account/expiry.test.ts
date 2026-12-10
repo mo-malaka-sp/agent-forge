@@ -156,8 +156,8 @@ describe("Expiry sweep", () => {
     const store = memorySafStore();
     await recordTwoAccounts(store);
     const prompts: Array<{ accounts: string[] }> = [];
-    const sendPrompt = async (input: { accounts: string[] }) => {
-      prompts.push({ accounts: input.accounts });
+    const sendPrompt = async (input: { accounts: Array<{ account: string }> }) => {
+      prompts.push({ accounts: input.accounts.map((entry) => entry.account) });
       return sent();
     };
     await sweepTestDriveExpiries(store, { now: new Date("2026-12-15T11:00:00.000Z"), sendPrompt });
@@ -192,6 +192,48 @@ describe("Expiry sweep", () => {
     assert.equal(stored(store).promptedAt, undefined);
     const second = await sweepTestDriveExpiries(store, { now: new Date("2026-12-15T12:00:00.000Z"), sendPrompt: sent });
     assert.equal(second.prompted, 1);
+  });
+
+  it("names the customer and passes each account's email from the Asana task", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const seen: Array<{ customerName?: string; accounts: Array<{ account: string; email?: string }> }> = [];
+    await sweepTestDriveExpiries(store, {
+      now: new Date("2026-12-15T11:00:00.000Z"),
+      sendPrompt: async (input) => {
+        seen.push({ customerName: input.customerName, accounts: input.accounts as never });
+        return sent();
+      },
+      loadTaskContext: async () => ({
+        customerName: "Acme Corp",
+        emailByAccount: { "happy.panda2222@testmail.identitysoon.com": "buyer@acme.example" },
+      }),
+    });
+    assert.equal(seen[0]?.customerName, "Acme Corp");
+    assert.equal(seen[0]?.accounts[0]?.email, "buyer@acme.example");
+    assert.equal(seen[0]?.accounts[1]?.email, undefined);
+    // Emails are read for the prompt only. The stored record never holds them.
+    assert.equal(JSON.stringify(stored(store)).includes("buyer@acme.example"), false);
+  });
+
+  it("still prompts with the account names when the Asana lookup fails", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const seen: Array<{ customerName?: string; accounts: Array<{ account: string; email?: string }> }> = [];
+    const result = await sweepTestDriveExpiries(store, {
+      now: new Date("2026-12-15T11:00:00.000Z"),
+      sendPrompt: async (input) => {
+        seen.push({ customerName: input.customerName, accounts: input.accounts as never });
+        return sent();
+      },
+      loadTaskContext: async () => {
+        throw new Error("Asana did not return the task (503).");
+      },
+    });
+    assert.equal(result.prompted, 1);
+    assert.equal(seen[0]?.customerName, undefined);
+    assert.equal(seen[0]?.accounts.length, 2);
+    assert.equal(seen[0]?.accounts[0]?.email, undefined);
   });
 });
 

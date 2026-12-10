@@ -18,6 +18,7 @@ import {
   finishPendingAsanaAccounts,
   leadSeFromAsanaTask,
   contactEmailsFromNotes,
+  customerEmailMapFromNotes,
   customerEmailsFor,
   customerNameFromNotes,
   intakeFromNotes,
@@ -1825,6 +1826,15 @@ CUSTOMER_EMAIL: none (SANDBOX_ACCOUNT: luis.stone)
     assert.deepEqual(customerEmailsFor(second), ["b@x.test"]);
   });
 
+  it("maps each sandbox account to its email, and leaves out accounts with none", () => {
+    const notes = withCustomerEmailBlock("Slack User ID: U0AUACHKTDF", [
+      { email: "Buyer@Acme.example", username: "Happy.Panda2222" },
+      { email: "", username: "luis.stone" },
+    ]);
+    assert.deepEqual(customerEmailMapFromNotes(notes), { "happy.panda2222": "Buyer@Acme.example" });
+    assert.deepEqual(customerEmailMapFromNotes("Slack User ID: U0AUACHKTDF"), {});
+  });
+
   it("uses the written mapping over a later edit to the contact line", () => {
     const notes = withCustomerEmailBlock("Main Contact Email(s): a@x.test, b@x.test", [
       { email: "a@x.test", username: "one" },
@@ -2112,8 +2122,53 @@ describe("Asana one sender per task", () => {
     assert.equal(slack.calls.filter((call) => call.method === "chat.postMessage").length, 1);
     assert.equal(calls.filter((call) => call.path.includes("generate-password-reset-token")).length, 0);
     assert.equal((await first.load())[0]?.commented, true);
-    // The loser saves nothing, so its copy is not committed and cannot overwrite the winner.
-    assert.equal((await second.load())[0]?.commented, false);
+    // The loser saves only its stop, so the codes and sent state it copied are not written back.
+    const stopped = (await second.load())[0];
+    assert.match(stopped?.detail ?? "", /Another server/);
+    assert.equal(stopped?.dmSentAt, undefined);
+  });
+
+  it("does not issue a second code when a server loads a job part-way through issuing codes", async () => {
+    // Regression: the first account already has its code, so the old gate was skipped and the
+    // second server issued the code for the second account again.
+    const claims = sharedClaims();
+    const { client, calls } = fakeTenant({
+      ...READY_ROUTES,
+      ...WAITING_ACCOUNT,
+      "POST /v2025/generate-password-reset-token/digit": () => ({ digitToken: "999999" }),
+    });
+    const slack = slackFetch();
+    const base = waitingJob();
+    const companion = {
+      user: { ...base.user, id: "luis.second", email: "luis.second@example.com" },
+      refs: base.refs,
+      sailPointTaskId: null,
+      processed: true,
+      inviteSent: true,
+      inviteError: null,
+      attempt: 0,
+      activated: true,
+      identityId: "ident-2",
+      username: "luis.second",
+    };
+    const saved = { ...base, resetCode: "261856", companions: [companion] };
+    // Separate copies, as two servers would load them.
+    const first = memoryStore([JSON.parse(JSON.stringify(saved))]);
+    const second = memoryStore([JSON.parse(JSON.stringify(saved))]);
+    const shared = {
+      token: "asana-token",
+      client,
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch([], { notes: SLACK_NOTES }) as typeof fetch,
+      slack: slack.options,
+      claims,
+    };
+    await tickAsanaAccounts({ ...shared, store: first });
+    await tickAsanaAccounts({ ...shared, store: second });
+    // Only the first server issues the code for the second account.
+    assert.equal(calls.filter((call) => call.path.includes("generate-password-reset-token")).length, 1);
+    assert.equal(slack.calls.filter((call) => call.method === "chat.postMessage").length, 2);
   });
 
   it("lets Resend DM send again after a crash left the send claim behind", async () => {

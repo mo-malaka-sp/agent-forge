@@ -139,9 +139,44 @@ function isDue(record: ExpiryRecord, now: Date): boolean {
 
 // Runs once a day from the scheduler. Sends the prompt for each due task, then again every
 // day until the requester answers. A failed DM is retried on the next run.
+// What the Asana task says about the request. Read at prompt time, never stored in DynamoDB.
+export type ExpiryTaskContext = {
+  customerName?: string;
+  // Keyed by the lowercase sandbox account name.
+  emailByAccount?: Record<string, string>;
+};
+
+// A failed lookup is logged and the prompt still goes out with the account names only, so an
+// Asana outage never blocks the expiry prompt.
+async function loadContext(
+  load: ((taskGid: string) => Promise<ExpiryTaskContext | null>) | undefined,
+  taskGid: string,
+): Promise<ExpiryTaskContext | null> {
+  if (!load) {
+    return null;
+  }
+  try {
+    return await load(taskGid);
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        kind: "expiry-context",
+        taskGid,
+        error: error instanceof Error ? error.message : "unknown_error",
+      }),
+    );
+    return null;
+  }
+}
+
 export async function sweepTestDriveExpiries(
   store: SafPocStore,
-  options: { now?: Date; slack?: SlackDmOptions; sendPrompt?: typeof sendExpiryPromptDm } = {},
+  options: {
+    now?: Date;
+    slack?: SlackDmOptions;
+    sendPrompt?: typeof sendExpiryPromptDm;
+    loadTaskContext?: (taskGid: string) => Promise<ExpiryTaskContext | null>;
+  } = {},
 ): Promise<{ checked: number; prompted: number; failed: number }> {
   const now = options.now ?? new Date();
   const send = options.sendPrompt ?? sendExpiryPromptDm;
@@ -153,13 +188,18 @@ export async function sweepTestDriveExpiries(
     if (!record || !isDue(record, now)) {
       continue;
     }
+    const context = await loadContext(options.loadTaskContext, record.taskGid);
     let result: DmResult;
     try {
       result = await send(
         {
           slackUserId: record.slackUserId,
           taskGid: record.taskGid,
-          accounts: record.accounts.map((entry) => entry.account),
+          customerName: context?.customerName,
+          accounts: record.accounts.map((entry) => ({
+            account: entry.account,
+            email: context?.emailByAccount?.[entry.account.toLowerCase()],
+          })),
         },
         options.slack,
       );

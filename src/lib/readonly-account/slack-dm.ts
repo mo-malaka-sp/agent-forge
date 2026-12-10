@@ -159,13 +159,32 @@ export function expiryAnswerMessage(input: {
   };
 }
 
-export function expiryPromptMessage(input: {
+// One account in an expiry prompt. The email is the customer's address for that account, read from
+// the Asana task. It is shown only in this private DM, never in the channel.
+export type ExpiryPromptAccount = { account: string; email?: string };
+
+export type ExpiryPromptInput = {
   slackUserId: string;
   taskGid: string;
-  accounts: string[];
-}): SlackMessage {
-  const list = input.accounts.map((account) => `\`${account}\``).join(", ");
-  const text = `SAF Test Drive account expiry: ${input.accounts.join(", ")} reached 10 business days. Choose Extend or Deprovision.`;
+  accounts: Array<string | ExpiryPromptAccount>;
+  customerName?: string;
+};
+
+function promptAccounts(accounts: Array<string | ExpiryPromptAccount>): ExpiryPromptAccount[] {
+  return accounts.map((entry) => (typeof entry === "string" ? { account: entry } : entry));
+}
+
+export function expiryPromptMessage(input: ExpiryPromptInput): SlackMessage {
+  const accounts = promptAccounts(input.accounts);
+  const plural = accounts.length > 1;
+  const name = (input.customerName ?? "").trim();
+  const names = accounts.map((entry) => entry.account).join(", ");
+  const text = `SAF Test Drive account expiry${name ? ` for ${name}` : ""}: ${names} reached 10 business days. Choose Extend or Deprovision.`;
+  const forName = name ? ` for *${escapeSlack(name)}*` : "";
+  // Each account is on its own line, with the customer's email beside it when one is known.
+  const lines = accounts.map((entry) =>
+    entry.email ? `- \`${entry.account}\` (${escapeSlack(entry.email)})` : `- \`${entry.account}\``,
+  );
   return {
     text,
     blocks: [
@@ -173,7 +192,11 @@ export function expiryPromptMessage(input: {
         type: "section",
         text: {
           type: "mrkdwn",
-          text: `Hi <@${input.slackUserId}>,\nYour SAF Test Drive account${input.accounts.length > 1 ? "s" : ""} ${list} reached 10 business days. Do you want to keep ${input.accounts.length > 1 ? "them" : "it"}?`,
+          text: [
+            `Hi <@${input.slackUserId}>,`,
+            `Your SAF Test Drive ${plural ? "accounts" : "account"}${forName} reached 10 business days. Do you want to keep ${plural ? "them" : "it"}?`,
+            ...lines,
+          ].join("\n"),
         },
       },
       {
@@ -212,7 +235,7 @@ export async function sendDeclineDm(
 }
 
 export async function sendExpiryPromptDm(
-  input: { slackUserId: string; taskGid: string; accounts: string[] },
+  input: ExpiryPromptInput,
   options: SlackDmOptions = {},
 ): Promise<DmResult> {
   return deliverDm(input.slackUserId, () => [expiryPromptMessage(input)], options);

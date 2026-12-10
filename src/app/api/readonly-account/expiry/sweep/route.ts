@@ -1,4 +1,5 @@
 import { withFeatureTenant } from "@/lib/isc/feature-tenant";
+import { loadExpiryTaskContext } from "@/lib/readonly-account/asana";
 import { sweepTestDriveExpiries } from "@/lib/readonly-account/expiry";
 import { workerAuthorized } from "@/lib/saf-poc/agent-condition";
 import { safError, safJson } from "@/lib/saf-poc/http";
@@ -13,7 +14,11 @@ async function POSTUnscoped(request: Request) {
     return safJson({ error: "Unauthorized." }, 401);
   }
   try {
-    return safJson({ expiry: await sweepTestDriveExpiries(getSafPocStore()) });
+    return safJson({
+      expiry: await sweepTestDriveExpiries(getSafPocStore(), {
+        loadTaskContext: (taskGid) => loadExpiryTaskContext(taskGid),
+      }),
+    });
   } catch (error) {
     return safError(error);
   }
