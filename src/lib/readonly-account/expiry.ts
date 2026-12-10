@@ -63,6 +63,9 @@ export type PendingAnswer = {
   attempts: number;
   // Accounts whose DELETE has already been sent; later ticks check existence only.
   removingAccounts?: string[];
+  // Accounts already confirmed gone on an earlier tick. Later ticks skip them, so a re-check cannot
+  // report them as "not found" and drop them from the result.
+  removedAccounts?: string[];
   // Set the first time SailPoint leaves a removal pending; used for the 10-minute timeout.
   removingStartedAt?: string;
 };
@@ -285,11 +288,16 @@ export async function decideTestDriveExpiry(
   if (unlinked) {
     return { ok: false, message: "Could not find these accounts in SailPoint. Ask an SE to remove them." };
   }
-  const removed: string[] = [];
+  // Accounts confirmed gone on an earlier tick count as removed and are not looked up again.
+  const removed: string[] = [...(record.answer?.removedAccounts ?? [])];
+  const alreadyRemoved = new Set(removed);
   const missing: string[] = [];
   const pending: string[] = [];
   const alreadyRemoving = new Set(record.answer?.removingAccounts ?? []);
   for (const entry of record.accounts) {
+    if (alreadyRemoved.has(entry.account)) {
+      continue;
+    }
     try {
       const checkOnly = alreadyRemoving.has(entry.account);
       const outcome = await options.deprovision(entry, { checkOnly });
@@ -309,7 +317,7 @@ export async function decideTestDriveExpiry(
     if (record.answer) {
       await store.put<ExpiryRecord>(key, {
         ...record,
-        answer: { ...record.answer, removingAccounts: [...alreadyRemoving] },
+        answer: { ...record.answer, removingAccounts: [...alreadyRemoving], removedAccounts: removed },
       });
     }
     return { ok: false, pending: true, message: `Still removing ${quotedList(pending)} from SailPoint.` };

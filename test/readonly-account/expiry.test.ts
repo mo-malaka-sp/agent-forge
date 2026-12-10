@@ -13,6 +13,7 @@ import {
   recordTestDriveAccounts,
   requestTestDriveAnswer,
   sweepTestDriveExpiries,
+  type ExpiryAccount,
   type ExpiryRecord,
 } from "@/lib/readonly-account/expiry";
 import type { SafPocStore, StoredDocument } from "@/lib/saf-poc/storage";
@@ -627,6 +628,68 @@ describe("Pending deprovision across ticks", () => {
     assert.equal(replies.length, 1);
     assert.match(replies[0].text, /Removed/);
     assert.equal(stored(store).answer, undefined);
+    assert.equal(stored(store).removedAt, "2026-12-15T11:02:00.000Z");
+  });
+
+  it("reports every account as removed when one was removed on an earlier tick and the other finished later", async () => {
+    // Regression: the second tick used to look up the account removed on the first tick, find
+    // nothing, and report it as "Could not find" even though this request removed it.
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const t0 = new Date("2026-12-15T11:00:00.000Z");
+    await requestTestDriveAnswer(
+      store,
+      { taskGid: TASK, userId: REQUESTER, action: "deprovision", responseUrl: "https://slack.test/r" },
+      t0,
+    );
+
+    // SailPoint: id-1 is deleted at once. id-2 is pending on the first call, and gone when checked.
+    const state = new Map<string, "present" | "removing" | "gone">([
+      ["id-1", "present"],
+      ["id-2", "present"],
+    ]);
+    const calls: Array<{ id: string; checkOnly: boolean }> = [];
+    const deprovision = async (entry: ExpiryAccount, opts?: { checkOnly?: boolean }) => {
+      const id = entry.identityId ?? "";
+      calls.push({ id, checkOnly: Boolean(opts?.checkOnly) });
+      const current = state.get(id);
+      if (current === "gone") {
+        return "not-found" as const;
+      }
+      if (id === "id-1") {
+        state.set(id, "gone");
+        return "removed" as const;
+      }
+      if (!opts?.checkOnly && current === "present") {
+        state.set(id, "removing");
+        return "pending" as const;
+      }
+      state.set(id, "gone");
+      return "removed" as const;
+    };
+
+    const replies: Array<{ text: string; replace: boolean }> = [];
+    const reply = async (_url: string | undefined, msg: { text: string }, replace: boolean) => {
+      replies.push({ text: msg.text, replace });
+    };
+    const first = await finishTestDriveAnswers(store, { now: t0, deprovision, reply });
+    assert.deepEqual(first, { checked: 1, finished: 0, failed: 0, pending: 1 });
+    assert.deepEqual(stored(store).answer?.removedAccounts, [
+      "happy.panda2222@testmail.identitysoon.com",
+    ]);
+
+    calls.length = 0;
+    const second = await finishTestDriveAnswers(store, {
+      now: new Date("2026-12-15T11:02:00.000Z"),
+      deprovision,
+      reply,
+    });
+    assert.deepEqual(second, { checked: 1, finished: 1, failed: 0, pending: 0 });
+    // The account removed on the first tick is not looked up again.
+    assert.deepEqual(calls, [{ id: "id-2", checkOnly: true }]);
+    assert.equal(replies.length, 1);
+    assert.doesNotMatch(replies[0].text, /Could not find/);
+    assert.match(replies[0].text, /^Removed `happy\.panda2222@testmail\.identitysoon\.com`, `brave\.otter3333@testmail\.identitysoon\.com`\. The accounts will not sign in again\.$/);
     assert.equal(stored(store).removedAt, "2026-12-15T11:02:00.000Z");
   });
 
