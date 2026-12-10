@@ -1,0 +1,67 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { contactEmailsFromNotes, intakeFromNotes } from "@/lib/readonly-account/asana";
+
+const LINK = "SFDC Opportunity Link: https://sailpoint.lightning.force.com/lightning/r/Opportunity/006VO00000D2yqHYAR/view";
+
+describe("Main Contact Email(s) parsing", () => {
+  it("accepts commas, spaces and semicolons on one line", () => {
+    assert.deepEqual(
+      contactEmailsFromNotes("Main Contact Email(s): a@x.com, B@X.com; c@x.com d@x.com\n" + LINK),
+      ["a@x.com", "b@x.com", "c@x.com", "d@x.com"],
+    );
+  });
+
+  it("strips the angle brackets from an Outlook Name <email> entry", () => {
+    assert.deepEqual(contactEmailsFromNotes(`Main Contact Email(s): Dan Thuss <Dan.Thuss@X.com>\n${LINK}`), [
+      "dan.thuss@x.com",
+    ]);
+  });
+
+  it("reads a quoted name that contains a comma", () => {
+    assert.deepEqual(contactEmailsFromNotes(`Main Contact Email(s): "Thuss, Dan" <dan@x.com>\n${LINK}`), ["dan@x.com"]);
+  });
+
+  it("reads emails pasted one per line below the label", () => {
+    const notes = [
+      "Main Contact Email(s):",
+      "a@x.com",
+      "Dan Thuss <b@x.com>",
+      "c@x.com",
+      "",
+      LINK,
+    ].join("\n");
+    assert.deepEqual(contactEmailsFromNotes(notes), ["a@x.com", "b@x.com", "c@x.com"]);
+  });
+
+  it("stops at a blank line, so later text is not read as a contact email", () => {
+    const notes = "Main Contact Email(s): a@x.com\n\nRequester: someone@other.com";
+    assert.deepEqual(contactEmailsFromNotes(notes), ["a@x.com"]);
+  });
+
+  it("stops at the next Label: line", () => {
+    const notes = `Main Contact Email(s): a@x.com\n${LINK}\nNote: owner@other.com`;
+    assert.deepEqual(contactEmailsFromNotes(notes), ["a@x.com"]);
+  });
+
+  it("removes duplicates regardless of case and keeps the first order", () => {
+    assert.deepEqual(contactEmailsFromNotes(`Main Contact Email(s): a@x.com, A@x.com, b@x.com\n${LINK}`), [
+      "a@x.com",
+      "b@x.com",
+    ]);
+  });
+
+  it("drops the trailing full stop after an address", () => {
+    assert.deepEqual(contactEmailsFromNotes(`Main Contact Email(s): a@x.com.\n${LINK}`), ["a@x.com"]);
+  });
+
+  it("returns nothing when the label is missing", () => {
+    assert.deepEqual(contactEmailsFromNotes("Slack User ID: U0AUACHKTDF\nnote@x.com"), []);
+  });
+
+  it("counts four pasted emails so the request is declined as too many", () => {
+    const notes = ["Main Contact Email(s):", "a@x.com", "b@x.com", "c@x.com", "d@x.com", "", LINK].join("\n");
+    assert.equal(intakeFromNotes(notes).emailCount, 4);
+  });
+});

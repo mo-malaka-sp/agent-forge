@@ -626,7 +626,12 @@ export const TOO_MANY_EMAILS_REASON =
   "Up to 3 customer emails are allowed per request. Submit a second request for more.";
 export const MAX_ACCOUNTS_PER_REQUEST = 3;
 const MNDA_LINE = /^\s*MNDA Signed\?:\s*(Yes|No)\s*$/im;
-const CONTACT_LINE = /^\s*Main Contact Email\(s\):[ \t]*(.*)$/im;
+const CONTACT_LABEL = /^\s*Main Contact Email\(s\):(.*)$/i;
+// A "Label: value" line starts the next field, so the contact emails stop there.
+const NEXT_FIELD_LINE = /^\s*[A-Za-z][A-Za-z /()#.-]*:/;
+// Matches the address inside "Name <addr>", "addr," or "addr;". Brackets, quotes, commas and
+// semicolons are never part of the match.
+const EMAIL_IN_TEXT = /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/g;
 // Written by the intake form as "Prospect/Customer: {Customer}". The spec lists this line; confirm on a live task.
 const PROSPECT_LINE = /^\s*Prospect\/Customer:[ \t]*(.*)$/im;
 
@@ -643,12 +648,27 @@ export function intakeFromNotes(notes: string): TaskIntake {
 // The customer's contact emails in the order they were typed, without duplicates. Account 1 gets the
 // first, account 2 the second, and so on, so the order is the mapping.
 export function contactEmailsFromNotes(notes: string): string[] {
-  const raw = notes.match(CONTACT_LINE)?.[1] ?? "";
-  const emails = raw
-    .split(/[\s,;]+/)
-    .map((value) => value.trim().toLowerCase())
-    .filter((value) => EMAIL.test(value));
-  return [...new Set(emails)];
+  const block = contactBlock(notes).toLowerCase();
+  return [...new Set(block.match(EMAIL_IN_TEXT) ?? [])];
+}
+
+// The text under "Main Contact Email(s):". Emails can follow on the same line or on the lines below
+// it. The block ends at a blank line, a "---" marker, or the next "Label:" line.
+function contactBlock(notes: string): string {
+  const lines = notes.split(/\r?\n/);
+  const start = lines.findIndex((line) => CONTACT_LABEL.test(line));
+  if (start < 0) {
+    return "";
+  }
+  const collected = [lines[start]?.match(CONTACT_LABEL)?.[1] ?? ""];
+  for (const line of lines.slice(start + 1)) {
+    const trimmed = line.trim();
+    if (trimmed === "" || trimmed.startsWith("---") || NEXT_FIELD_LINE.test(line)) {
+      break;
+    }
+    collected.push(line);
+  }
+  return collected.join("\n");
 }
 
 // The customer name the intake form writes. Used only in the requester's DM; not stored.
