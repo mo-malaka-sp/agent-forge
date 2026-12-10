@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
+  customerDraftUrl,
   declineThreadText,
   expiryAnswerMessage,
   expiryPromptMessage,
@@ -228,11 +229,61 @@ describe("Decline notice", () => {
 });
 
 describe("Test Drive DM message", () => {
-  it("is plain text with no blocks, so there is no button for Slack to reject", () => {
-    const message = testDriveDmMessage(DM);
-    assert.equal(message.blocks, undefined);
+  it("keeps the text and adds a button that opens the draft to the customer", () => {
+    const message = testDriveDmMessage({ ...DM, account: { ...DM.account, email: "buyer@acme.example" } });
     assert.match(message.text, /Username: `jade\.ortiz@testmail\.identitysoon\.com`/);
     assert.match(message.text, /One-time code: `261856` \(valid for 60 minutes\)/);
+    const actions = (message.blocks as Array<{ type: string; elements?: Array<{ action_id: string; url: string }> }>).find(
+      (block) => block.type === "actions",
+    );
+    const draft = new URL(actions?.elements?.[0]?.url ?? "");
+    assert.equal(actions?.elements?.[0]?.action_id, "saf_outlook_draft");
+    assert.equal(draft.origin + draft.pathname, "https://outlook.office.com/mail/deeplink/compose");
+    assert.equal(draft.searchParams.get("to"), "buyer@acme.example");
+  });
+
+  it("addresses the draft to the customer and puts the account details in the body", () => {
+    const url = new URL(
+      customerDraftUrl({
+        ...DM,
+        customerName: "Acme Corp",
+        account: { ...DM.account, email: "buyer@acme.example" },
+      }) ?? "",
+    );
+    assert.equal(url.searchParams.get("subject"), "Your SAF Test Drive is ready for Acme Corp");
+    const body = url.searchParams.get("body") ?? "";
+    assert.match(body, /Username: jade\.ortiz@testmail\.identitysoon\.com/);
+    assert.match(body, /One-time code: 261856/);
+    assert.ok(body.includes(DM.tenantLink));
+  });
+
+  it("leaves the To line out when the customer email is not a plain address", () => {
+    const url = new URL(
+      customerDraftUrl({ ...DM, account: { ...DM.account, email: "Mo Malaka <mo@acme.example>" } }) ?? "",
+    );
+    assert.equal(url.searchParams.get("to"), null);
+  });
+
+  it("leaves the button out when the draft is too long for a Slack button, and the DM still has its text", () => {
+    const message = testDriveDmMessage({ ...DM, customerName: "x".repeat(2600) });
+    assert.equal(message.blocks, undefined);
+    assert.match(message.text, /Username: `jade\.ortiz@testmail\.identitysoon\.com`/);
+  });
+
+  it("sends plain text with no button when the draft option is off", () => {
+    const message = testDriveDmMessage(DM, { draft: false });
+    assert.equal(message.blocks, undefined);
+  });
+
+  it("sends the DM again as plain text when Slack rejects the button block", async () => {
+    const slack = fakeSlack({ "chat.postMessage": [Response.json({ ok: false, error: "invalid_blocks" })] });
+    const result = await sendTestDriveDm(DM, slack.options);
+    assert.equal(result.status, "sent");
+    const posts = slack.calls.filter((call) => call.method === "chat.postMessage");
+    assert.equal(posts.length, 2);
+    assert.ok(Array.isArray(posts[0]?.body.blocks));
+    assert.equal(posts[1]?.body.blocks, undefined);
+    assert.match(String(posts[1]?.body.text), /261856/);
   });
 
   it("names the customer in the header and shows the customer email", () => {
@@ -280,7 +331,7 @@ describe("Test Drive DM message", () => {
     assert.equal(result.status, "sent");
     const posts = slack.calls.filter((call) => call.method === "chat.postMessage");
     assert.equal(posts.length, 1);
-    assert.equal(posts[0]?.body.blocks, undefined);
+    assert.ok(Array.isArray(posts[0]?.body.blocks));
     assert.match(String(posts[0]?.body.text), /261856/);
   });
 });

@@ -574,7 +574,7 @@ CUSTOMER_EMAIL: none (SANDBOX_ACCOUNT: happy.panda2222)
     assert.equal(slack.calls.map((call) => call.method).join(","), "conversations.open,chat.postMessage");
     assert.deepEqual(slack.calls[0]?.body, { users: "U0AUACHKTDF" });
     assert.match(String(slack.calls[1]?.body.text), /`261856`/);
-    assert.equal(slack.calls[1]?.body.blocks, undefined);
+    assert.ok(Array.isArray(slack.calls[1]?.body.blocks));
     assert.equal(stories.length, 1);
     assert.match(JSON.stringify(stories[0]), /sent to the requester by Slack DM/);
 
@@ -1762,7 +1762,7 @@ describe("Asana intake: MNDA and up to three emails", () => {
     assert.ok(!second?.includes(String(names[0])));
     assert.ok(first?.includes("Customer email: a.one@example.com"));
     assert.ok(second?.includes("Customer email: b.two@example.com"));
-    assert.ok(dms.every((dm) => dm.body.blocks === undefined));
+    assert.ok(dms.every((dm) => Array.isArray(dm.body.blocks)));
 
     const notesUpdate = updates.find((update) => (update as { data: { notes?: string } }).data.notes !== undefined) as {
       data: { notes: string };

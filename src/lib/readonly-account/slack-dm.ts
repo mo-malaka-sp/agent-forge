@@ -95,16 +95,55 @@ export function signInSteps(tenantLink: string): string[] {
   ];
 }
 
-// The requester's DM for one account. It is plain mrkdwn with no buttons, so there is nothing to
-// click that depends on the requester's browser or mail profile. The username and code are code
-// spans, so Slack does not turn an email-shaped username into a mailto link. The customer name is
-// escaped, so text from the form cannot create a mention or a link.
-export function testDriveDmMessage(input: TestDriveDm): SlackMessage {
+// Outlook on the web opens a new draft with the recipient, subject and body already filled in.
+export const OUTLOOK_WEB_COMPOSE_URL = "https://outlook.office.com/mail/deeplink/compose";
+// Slack limits a button URL to 3000 characters. A longer draft is left out, so the DM still goes out.
+const MAX_BUTTON_URL_LENGTH = 3000;
+// A plain address only. Anything else is left out of the draft's To line.
+const PLAIN_EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
+
+// The draft to this account's customer: their email is the recipient, and the body holds the login URL,
+// username and one-time code for this account. The requester reviews the draft and sends it.
+// Returns null when the link would be too long for a Slack button.
+export function customerDraftUrl(input: TestDriveDm): string | null {
+  const name = (input.customerName ?? "").trim();
+  const subject = `Your SAF Test Drive is ready${name ? ` for ${name}` : ""}`;
+  const body = [
+    "Hi [First Name],",
+    "",
+    "Welcome to SAF Test Drive!",
+    "",
+    "Your evaluation account is provisioned and ready. Your sign-in details are below:",
+    "",
+    "Account details:",
+    `- Login URL: ${input.tenantLink}`,
+    `- Username: ${input.account.account}`,
+    `- One-time code: ${input.account.code} (Please do not share this code. It expires 60 minutes after delivery.)`,
+    "",
+    "To sign in:",
+    ...signInSteps(input.tenantLink),
+    "",
+    "We're glad to have you on board and look forward to your feedback!",
+    "",
+    "Enjoy the drive,",
+    "[Your name]",
+  ].join("\n");
+  const email = input.account.email?.trim() ?? "";
+  const to = PLAIN_EMAIL.test(email) ? `to=${encodeURIComponent(email)}&` : "";
+  const url = `${OUTLOOK_WEB_COMPOSE_URL}?${to}subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  return url.length > MAX_BUTTON_URL_LENGTH ? null : url;
+}
+
+// The requester's DM for one account. The text is mrkdwn. With the draft option, a button under it
+// opens the customer draft in Outlook. The interactions route removes the button after the click, so
+// it can only be used once. The username and code are code spans, so Slack does not turn an
+// email-shaped username into a mailto link. The customer name is escaped, so text from the form cannot
+// create a mention or a link.
+export function testDriveDmMessage(input: TestDriveDm, options: { draft?: boolean } = {}): SlackMessage {
   const name = (input.customerName ?? "").trim();
   const header = name ? `*Test Drive is ready for ${escapeSlack(name)}*` : "*Your SAF Test Drive is ready*";
   const email = input.account.email?.trim() ?? "";
-  return {
-    text: [
+  const text = [
       header,
       ...(email ? [`Customer email: ${escapeSlack(email)}`] : []),
       "",
@@ -116,7 +155,28 @@ export function testDriveDmMessage(input: TestDriveDm): SlackMessage {
       "",
       "You will not receive a confirmation email. This is expected.",
       "Do not share this code. If it has expired, ask your SE to resend it.",
-    ].join("\n"),
+    ].join("\n");
+  const draft = options.draft === false ? null : customerDraftUrl(input);
+  if (!draft) {
+    return { text };
+  }
+  return {
+    text,
+    blocks: [
+      { type: "section", text: { type: "mrkdwn", text } },
+      {
+        type: "actions",
+        elements: [
+          {
+            type: "button",
+            action_id: OUTLOOK_DRAFT_ACTION,
+            style: "primary",
+            text: { type: "plain_text", text: "Draft email to customer" },
+            url: draft,
+          },
+        ],
+      },
+    ],
   };
 }
 
@@ -231,9 +291,14 @@ export function expiryPromptMessage(input: ExpiryPromptInput): SlackMessage {
   };
 }
 
-// Sends the DM for one account. Plain text only, so there is no block that Slack can reject.
+// Sends the DM for one account. If Slack rejects the draft button, the DM is sent again as plain
+// text, so the codes always go out.
 export async function sendTestDriveDm(input: TestDriveDm, options: SlackDmOptions = {}): Promise<DmResult> {
-  return deliverDm(input.slackUserId, () => [testDriveDmMessage(input)], options);
+  return deliverDm(
+    input.slackUserId,
+    () => [testDriveDmMessage(input), testDriveDmMessage(input, { draft: false })],
+    options,
+  );
 }
 
 // Posts the decline notice in the submission thread, mentioning the requester.
