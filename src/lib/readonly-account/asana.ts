@@ -308,6 +308,7 @@ async function acceptLocked(gid: string, options: AsanaCallOptions): Promise<Asa
   if (existing?.failed) {
     await store.remove(gid);
     await releaseFirstCodeClaim(options, gid);
+    await releaseDmSendClaim(options, gid);
   } else if (existing) {
     return statusOf(await advanceJob(existing, store, { ...options, client, desk }));
   }
@@ -581,6 +582,18 @@ async function advanceJob(
       return job;
     }
   }
+  // Only the server that wins the send claim goes on. A loser writes nothing to Asana or the
+  // store, so it cannot overwrite the winner's job or fail it. An error leaves the job as it
+  // is, so the next pass tries again.
+  const claim = await claimDmSend(job.asanaTaskGid, options);
+  if (claim !== "won") {
+    job.detail = claim === "lost" ? "Another server is sending the access details." : job.detail;
+    return job;
+  }
+  // The commit is saved before the Asana write and the DM. A crash after this point leaves a
+  // committed job, so Resend DM can recover it. A failed Asana write fails the job as before.
+  job.commented = true;
+  await persistJob(store, job);
   let notes: string;
   try {
     notes = await writeTaskResult(job, options);
@@ -889,6 +902,7 @@ export async function resendAsanaDm(taskGid: string, options: AsanaCallOptions =
       slot.dmSentAt = undefined;
     }
     job.dmSentAt = undefined;
+    await releaseDmSendClaim(options, gid);
     const notes = await writeTaskResult(job, { ...options, client, desk });
     await deliverDm(job, notes, { ...options, store, desk });
     clearPassword(job);
@@ -939,22 +953,7 @@ async function gateFirstCode(
   }
   // If the claiming server crashed before sending the DM, the claim stays until cleared by hand.
   // Log a warning once a claim is older than 15 minutes so an operator can spot and clear it.
-  try {
-    const existing = await store.get<{ claimedAt?: string }>(key);
-    const claimedMs = existing?.claimedAt ? Date.parse(existing.claimedAt) : Number.NaN;
-    if (Number.isFinite(claimedMs) && Date.now() - claimedMs > STALE_CLAIM_WARN_MS) {
-      console.warn(
-        JSON.stringify({
-          kind: "asana-dm-claim-stale",
-          taskGid: job.asanaTaskGid,
-          claimKey: key,
-          claimedAt: existing?.claimedAt,
-        }),
-      );
-    }
-  } catch {
-    // Logging is best effort; do not turn a stop into a wait.
-  }
+  await warnIfStaleClaim(store, key, job.asanaTaskGid);
   return {
     action: "stop",
     detail: "Another server is handling this task. The access details are sent from there.",
@@ -981,6 +980,63 @@ async function releaseFirstCodeClaim(options: AsanaCallOptions, taskGid: string)
   const store = claimStore(options);
   if (store) {
     await store.delete(firstCodeClaimKey(taskGid));
+  }
+}
+
+// One send per task. The claim is taken after the codes are saved and before the DM goes out,
+// so a second server that loads the job with its codes cannot send them again.
+function dmSendClaimKey(taskGid: string): string {
+  return `ASANA_DM_SENT#${taskGid}`;
+}
+
+type DmSendClaim = "won" | "lost" | "error";
+
+async function claimDmSend(taskGid: string, options: AsanaCallOptions): Promise<DmSendClaim> {
+  const store = claimStore(options);
+  // Locally there is one process, so there is no second sender to stop.
+  if (!store) {
+    return "won";
+  }
+  const key = dmSendClaimKey(taskGid);
+  try {
+    if (await store.create(key, { claimedAt: new Date().toISOString() })) {
+      return "won";
+    }
+  } catch {
+    // The claim is unknown, so nothing is sent. The next pass tries again.
+    return "error";
+  }
+  await warnIfStaleClaim(store, key, taskGid);
+  return "lost";
+}
+
+// Resend DM is the only path that sends again. It clears the claim first, so the full resend
+// is not blocked by the send that came before it.
+async function releaseDmSendClaim(options: AsanaCallOptions, taskGid: string) {
+  const store = claimStore(options);
+  if (store) {
+    await store.delete(dmSendClaimKey(taskGid));
+  }
+}
+
+// If a claiming server crashed, its claim stays until cleared. Log a warning once a claim is
+// older than 15 minutes so an operator can spot it. Logging never changes the outcome.
+async function warnIfStaleClaim(store: SafPocStore, key: string, taskGid: string) {
+  try {
+    const existing = await store.get<{ claimedAt?: string }>(key);
+    const claimedMs = existing?.claimedAt ? Date.parse(existing.claimedAt) : Number.NaN;
+    if (Number.isFinite(claimedMs) && Date.now() - claimedMs > STALE_CLAIM_WARN_MS) {
+      console.warn(
+        JSON.stringify({
+          kind: "asana-dm-claim-stale",
+          taskGid,
+          claimKey: key,
+          claimedAt: existing?.claimedAt,
+        }),
+      );
+    }
+  } catch {
+    // Logging is best effort; do not turn a stop into a wait.
   }
 }
 

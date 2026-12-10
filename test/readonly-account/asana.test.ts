@@ -2085,6 +2085,92 @@ function sharedClaims(): SafPocStore {
 }
 
 describe("Asana one sender per task", () => {
+  it("sends the DMs once when two servers load the job after its codes are saved", async () => {
+    // Regression for duplicate DMs: the first-code claim is skipped once a code exists, so only
+    // the send claim stops the second server.
+    const claims = sharedClaims();
+    const { client, calls } = fakeTenant({
+      ...READY_ROUTES,
+      ...WAITING_ACCOUNT,
+      "POST /v2025/generate-password-reset-token/digit": () => ({ digitToken: "999999" }),
+    });
+    const slack = slackFetch();
+    const saved = { ...waitingJob(), resetCode: "261856" };
+    const first = memoryStore([saved]);
+    const second = memoryStore([{ ...saved }]);
+    const shared = {
+      token: "asana-token",
+      client,
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch([], { notes: SLACK_NOTES }) as typeof fetch,
+      slack: slack.options,
+      claims,
+    };
+    await tickAsanaAccounts({ ...shared, store: first });
+    await tickAsanaAccounts({ ...shared, store: second });
+    assert.equal(slack.calls.filter((call) => call.method === "chat.postMessage").length, 1);
+    assert.equal(calls.filter((call) => call.path.includes("generate-password-reset-token")).length, 0);
+    assert.equal((await first.load())[0]?.commented, true);
+    // The loser saves nothing, so its copy is not committed and cannot overwrite the winner.
+    assert.equal((await second.load())[0]?.commented, false);
+  });
+
+  it("lets Resend DM send again after a crash left the send claim behind", async () => {
+    const claims = sharedClaims();
+    await claims.create(`ASANA_DM_SENT#${TASK_GID}`, { claimedAt: "2026-12-01T10:00:00.000Z" });
+    const stories: unknown[] = [];
+    const updates: unknown[] = [];
+    const { client } = fakeTenant({
+      "POST /v2025/generate-password-reset-token/digit": () => ({ digitToken: "482913" }),
+    });
+    const slack = slackFetch();
+    // The crashed server committed the job before it sent anything.
+    const store = memoryStore([
+      { ...waitingJob(), commented: true, processed: true, inviteSent: true, detail: "Implemented." },
+    ]);
+    const status = await resendAsanaDm(TASK_GID, {
+      token: "asana-token",
+      client,
+      store,
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch(stories, {
+        updates,
+        notes: `${SLACK_NOTES}\n--- FULFILLMENT DETAILS ---\nSTATUS: APPROVED\nINITIAL_PASSWORD: 261856\n--- END FULFILLMENT DETAILS ---`,
+      }) as typeof fetch,
+      slack: slack.options,
+      claims,
+    });
+    assert.equal(status.dmSent, true);
+    assert.equal(slack.calls.filter((call) => call.method === "chat.postMessage").length, 1);
+    assert.equal(await claims.get(`ASANA_DM_SENT#${TASK_GID}`), null);
+  });
+
+  it("sends nothing and saves nothing when the send claim cannot be checked", async () => {
+    const claims = {
+      ...sharedClaims(),
+      create: async () => {
+        throw new Error("claims unavailable");
+      },
+    } as unknown as SafPocStore;
+    const { client } = fakeTenant({ ...READY_ROUTES, ...WAITING_ACCOUNT });
+    const slack = slackFetch();
+    const store = memoryStore([{ ...waitingJob(), resetCode: "261856" }]);
+    await tickAsanaAccounts({
+      token: "asana-token",
+      client,
+      store,
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch([], { notes: SLACK_NOTES }) as typeof fetch,
+      slack: slack.options,
+      claims,
+    });
+    assert.equal(slack.calls.length, 0);
+    assert.equal((await store.load())[0]?.commented, false);
+  });
+
   it("issues one code and sends one DM when two servers both find the same account", async () => {
     const claims = sharedClaims();
     const { client, calls } = fakeTenant({
