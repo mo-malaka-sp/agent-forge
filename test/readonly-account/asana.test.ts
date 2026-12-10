@@ -17,8 +17,12 @@ import {
   fieldByName,
   finishPendingAsanaAccounts,
   leadSeFromAsanaTask,
+  contactEmailsFromNotes,
+  customerEmailsFor,
+  customerNameFromNotes,
   intakeFromNotes,
   MNDA_NOT_SIGNED_REASON,
+  withCustomerEmailBlock,
   notifyDeclinedTask,
   resetAsanaDiscovery,
   TOO_MANY_EMAILS_REASON,
@@ -527,13 +531,16 @@ TENANT_LINK: https://beta-25503.identitynow-demo.com
 SANDBOX_ACCOUNT: happy.panda2222
 INITIAL_PASSWORD: 261856
 --- END FULFILLMENT DETAILS ---
+--- CUSTOMER EMAILS ---
+CUSTOMER_EMAIL: none (SANDBOX_ACCOUNT: happy.panda2222)
+--- END CUSTOMER EMAILS ---
 `,
     );
     assert.equal(first.dmSent, true);
     assert.equal(slack.calls.map((call) => call.method).join(","), "conversations.open,chat.postMessage");
     assert.deepEqual(slack.calls[0]?.body, { users: "U0AUACHKTDF" });
     assert.match(String(slack.calls[1]?.body.text), /`261856`/);
-    assert.match(JSON.stringify(slack.calls[1]?.body.blocks), /"type":"plain_text","text":"happy\.panda2222"/);
+    assert.equal(slack.calls[1]?.body.blocks, undefined);
     assert.equal(stories.length, 1);
     assert.match(JSON.stringify(stories[0]), /sent to the requester by Slack DM/);
 
@@ -1393,6 +1400,9 @@ TENANT_LINK: https://beta-25503.identitynow-demo.com
 SANDBOX_ACCOUNT: happy.panda2222
 INITIAL_PASSWORD: 261856
 --- END FULFILLMENT DETAILS ---
+--- CUSTOMER EMAILS ---
+CUSTOMER_EMAIL: none (SANDBOX_ACCOUNT: happy.panda2222)
+--- END CUSTOMER EMAILS ---
 `,
     );
     assert.equal(saved.data.notes.split("--- FULFILLMENT DETAILS ---").length, 2);
@@ -1430,6 +1440,9 @@ TENANT_LINK: https://beta-25503.identitynow-demo.com
 SANDBOX_ACCOUNT: luis.stone
 INITIAL_PASSWORD: 261856
 --- END FULFILLMENT DETAILS ---
+--- CUSTOMER EMAILS ---
+CUSTOMER_EMAIL: none (SANDBOX_ACCOUNT: luis.stone)
+--- END CUSTOMER EMAILS ---
 `,
     );
     assert.equal(notes.split("--- FULFILLMENT DETAILS ---").length, 2);
@@ -1668,7 +1681,7 @@ describe("Asana intake: MNDA and up to three emails", () => {
     assert.equal(accounts.length, 0);
   });
 
-  it("provisions one account per email and sends one DM that lists them all", async () => {
+  it("provisions one account per email and sends one DM per account", async () => {
     const stories: unknown[] = [];
     const updates: unknown[] = [];
     const { routes, accounts } = rememberedAccounts();
@@ -1701,15 +1714,17 @@ describe("Asana intake: MNDA and up to three emails", () => {
     assert.notEqual(names[1], names[0]);
     assert.ok(names.every((name) => !name.includes("@")));
 
+    // One DM per account. Each names its own username and email, and none carries a button or block.
     const dms = slack.calls.filter((call) => call.method === "chat.postMessage");
-    assert.equal(dms.length, 1);
-    const text = String(dms[0]?.body.text);
-    assert.match(text, /You have 2 accounts\./);
-    assert.ok(text.includes(`Username 1: ${names[0]}`));
-    assert.ok(text.includes(`Username 2: ${names[1]}`));
-    const blocks = JSON.stringify(dms[0]?.body.blocks);
-    assert.ok(blocks.includes(`"type":"plain_text","text":"${names[0]}"`));
-    assert.ok(blocks.includes(`"type":"plain_text","text":"${names[1]}"`));
+    assert.equal(dms.length, 2);
+    const [first, second] = dms.map((dm) => String(dm.body.text));
+    assert.ok(first?.includes(`\`${names[0]}\``));
+    assert.ok(second?.includes(`\`${names[1]}\``));
+    assert.ok(!first?.includes(String(names[1])));
+    assert.ok(!second?.includes(String(names[0])));
+    assert.ok(first?.includes("Customer email: a.one@example.com"));
+    assert.ok(second?.includes("Customer email: b.two@example.com"));
+    assert.ok(dms.every((dm) => dm.body.blocks === undefined));
 
     const notesUpdate = updates.find((update) => (update as { data: { notes?: string } }).data.notes !== undefined) as {
       data: { notes: string };
@@ -1717,12 +1732,106 @@ describe("Asana intake: MNDA and up to three emails", () => {
     assert.match(notesUpdate.data.notes, new RegExp(`SANDBOX_ACCOUNT: ${names[0]!.replace(/\./g, "\\.")}\\n`));
     assert.ok(notesUpdate.data.notes.includes(`SANDBOX_ACCOUNT: ${names[1]}`));
     assert.equal((notesUpdate.data.notes.match(/INITIAL_PASSWORD:/g) ?? []).length, 2);
+    // The mapping pairs each email with its account, in account order.
+    assert.ok(notesUpdate.data.notes.includes(`CUSTOMER_EMAIL: a.one@example.com (SANDBOX_ACCOUNT: ${names[0]})`));
+    assert.ok(notesUpdate.data.notes.includes(`CUSTOMER_EMAIL: b.two@example.com (SANDBOX_ACCOUNT: ${names[1]})`));
     assert.ok(JSON.stringify(updates).includes(`${names[0]}, ${names[1]}`));
 
     const record = expiry.rows.get("READONLY_EXPIRY#" + TASK_GID) as {
       accounts: Array<{ account: string }>;
     };
     assert.deepEqual(record.accounts.map((entry) => entry.account), names);
+  });
+
+  it("stops after the first failed DM and says how many were sent", async () => {
+    const stories: unknown[] = [];
+    const updates: unknown[] = [];
+    const { routes } = rememberedAccounts();
+    const { client } = fakeTenant({ ...READY_ROUTES, ...routes });
+    const posts: string[] = [];
+    // The first DM is accepted; the second is refused by Slack.
+    const slackFake = (async (url: string | URL | Request, init?: RequestInit) => {
+      const method = String(url).split("/").pop() ?? "";
+      if (method === "conversations.open") {
+        return Response.json({ ok: true, channel: { id: "D0001" } });
+      }
+      posts.push(String(JSON.parse(String(init?.body)).text));
+      return Response.json(posts.length === 1 ? { ok: true, channel: "D0001" } : { ok: false, error: "channel_not_found" });
+    }) as typeof fetch;
+    let draws = 0;
+    const result = await acceptAsanaTask(TASK_GID, {
+      token: "asana-token",
+      client,
+      store: memoryStore(),
+      projectGid: "project-1",
+      desk: testDesk(),
+      fetchImpl: asanaFetch(stories, {
+        updates,
+        notes: withIntake("MNDA Signed?: Yes\nMain Contact Email(s): a.one@example.com, b.two@example.com"),
+      }) as typeof fetch,
+      random: () => (draws++ < 6 ? 0 : 0.5),
+      slack: {
+        token: "xoxb-test-token",
+        fetchImpl: slackFake,
+        sleep: async () => {},
+        now: () => Date.parse("2026-12-01T10:00:00.000Z"),
+      },
+      expiry: memoryExpiryStore(),
+    });
+    assert.equal(result.dmSent, false);
+    assert.match(result.dmDetail ?? "", /^1 of 2 DMs sent\. /);
+    assert.equal(posts.length, 2);
+    assert.match(posts[0] ?? "", /a\.one@example\.com/);
+    assert.match(posts[1] ?? "", /b\.two@example\.com/);
+    assert.match(JSON.stringify(stories), /was not delivered/);
+  });
+});
+
+describe("Customer emails and name in the task notes", () => {
+  it("reads the contact emails in order, without duplicates or invalid entries", () => {
+    assert.deepEqual(
+      contactEmailsFromNotes("Main Contact Email(s): B@x.test, a@x.test; b@x.test, not-an-email"),
+      ["b@x.test", "a@x.test"],
+    );
+    assert.deepEqual(contactEmailsFromNotes("Slack User ID: U0AUACHKTDF"), []);
+  });
+
+  it("reads the customer name from the intake line", () => {
+    assert.equal(customerNameFromNotes("Prospect/Customer: Acme Corp\nSFDC Opportunity Link: x"), "Acme Corp");
+    assert.equal(customerNameFromNotes("Slack User ID: U0AUACHKTDF"), "");
+  });
+
+  it("writes one mapping line per account and reads it back in account order", () => {
+    const notes = withCustomerEmailBlock("Slack User ID: U0AUACHKTDF", [
+      { email: "a.one@x.test", username: "happy.panda2222" },
+      { email: "", username: "luis.stone" },
+    ]);
+    assert.equal(
+      notes,
+      `Slack User ID: U0AUACHKTDF
+--- CUSTOMER EMAILS ---
+CUSTOMER_EMAIL: a.one@x.test (SANDBOX_ACCOUNT: happy.panda2222)
+CUSTOMER_EMAIL: none (SANDBOX_ACCOUNT: luis.stone)
+--- END CUSTOMER EMAILS ---
+`,
+    );
+    assert.deepEqual(customerEmailsFor(notes), ["a.one@x.test", ""]);
+  });
+
+  it("replaces the mapping on a second write instead of adding another", () => {
+    const first = withCustomerEmailBlock("Slack User ID: U0AUACHKTDF", [{ email: "a@x.test", username: "one" }]);
+    const second = withCustomerEmailBlock(first, [{ email: "b@x.test", username: "one" }]);
+    assert.equal(second.split("--- CUSTOMER EMAILS ---").length, 2);
+    assert.deepEqual(customerEmailsFor(second), ["b@x.test"]);
+  });
+
+  it("uses the written mapping over a later edit to the contact line", () => {
+    const notes = withCustomerEmailBlock("Main Contact Email(s): a@x.test, b@x.test", [
+      { email: "a@x.test", username: "one" },
+      { email: "b@x.test", username: "two" },
+    ]);
+    const edited = notes.replace("a@x.test, b@x.test", "c@x.test");
+    assert.deepEqual(customerEmailsFor(edited), ["a@x.test", "b@x.test"]);
   });
 });
 

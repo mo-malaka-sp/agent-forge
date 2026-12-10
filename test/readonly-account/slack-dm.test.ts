@@ -2,23 +2,20 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import {
-  customerEmailTemplate,
   declineDmText,
   expiryAnswerMessage,
   expiryPromptMessage,
-  outlookWebDraftUrl,
   sendDeclineDm,
   sendTestDriveDm,
   slackUserIdFromNotes,
   testDriveDmMessage,
   OTP_RESET_URL,
-  testDriveDmText,
   type TestDriveDm,
 } from "@/lib/readonly-account/slack-dm";
 
 const DM: TestDriveDm = {
   slackUserId: "U0AUACHKTDF",
-  accounts: [{ account: "jade.ortiz@testmail.identitysoon.com", code: "261856" }],
+  account: { account: "jade.ortiz@testmail.identitysoon.com", code: "261856" },
   tenantLink: "https://beta-25503.identitynow-demo.com",
 };
 
@@ -217,159 +214,61 @@ describe("Decline DM", () => {
   });
 });
 
-describe("Test Drive DM text", () => {
-  it("shows each username as a plain_text block so Slack does not link it", () => {
+describe("Test Drive DM message", () => {
+  it("is plain text with no blocks, so there is no button for Slack to reject", () => {
     const message = testDriveDmMessage(DM);
-    const plain = (message.blocks ?? []).filter(
-      (block) => (block as { text?: { type?: string } }).text?.type === "plain_text" &&
-        (block as { type?: string }).type === "section",
-    ) as Array<{ text: { text: string } }>;
-    assert.deepEqual(plain.map((block) => block.text.text), ["jade.ortiz@testmail.identitysoon.com"]);
-    const text = testDriveDmText(DM);
-    assert.match(text, /Username: jade\.ortiz@testmail\.identitysoon\.com/);
-    assert.match(text, /One-time code: `261856` \(valid for 60 minutes\)/);
-    assert.match(text, /Enter the one-time code \(261856\), and set your own password\./);
+    assert.equal(message.blocks, undefined);
+    assert.match(message.text, /Username: `jade\.ortiz@testmail\.identitysoon\.com`/);
+    assert.match(message.text, /One-time code: `261856` \(valid for 60 minutes\)/);
   });
 
-  it("gives the same sign-in steps in the DM and in the customer email", () => {
+  it("names the customer in the header and shows the customer email", () => {
+    const text = testDriveDmMessage({
+      ...DM,
+      customerName: "Acme Corp",
+      account: { ...DM.account, email: "buyer@acme.example" },
+    }).text;
+    assert.ok(text.startsWith("*Test Drive is ready for Acme Corp*"));
+    assert.ok(text.includes("Customer email: buyer@acme.example"));
+  });
+
+  it("falls back to a generic header and leaves out the email line when neither is known", () => {
+    const text = testDriveDmMessage(DM).text;
+    assert.ok(text.startsWith("*Your SAF Test Drive is ready*"));
+    assert.doesNotMatch(text, /Customer email/);
+  });
+
+  it("escapes the customer name so text from the form cannot create a mention or link", () => {
+    const text = testDriveDmMessage({ ...DM, customerName: "<!channel> <https://evil.example|x>" }).text;
+    assert.doesNotMatch(text, /<!channel>/);
+    assert.doesNotMatch(text, /<https:\/\/evil/);
+  });
+
+  it("gives the sign-in steps in order, ending with the tenant link", () => {
+    const text = testDriveDmMessage(DM).text;
     const steps = [
       `1. Browse to our OTP Reset Password experience: ${OTP_RESET_URL}`,
-      "2. Select Reset password, then enter your full username (jade.ortiz@testmail.identitysoon.com).",
-      "3. Enter the one-time code (261856), and set your own password.",
+      "2. Select Reset password, then enter the full username above.",
+      "3. Enter the one-time code above, and set your own password.",
+      `4. Once your password is changed, sign in to the tenant: ${DM.tenantLink}`,
     ];
+    let position = 0;
     for (const step of steps) {
-      assert.ok(testDriveDmText(DM).includes(step), step);
-      assert.ok(customerEmailTemplate({ tenantLink: DM.tenantLink, accounts: DM.accounts }).body.includes(step), step);
+      const found = text.indexOf(step, position);
+      assert.ok(found >= position, step);
+      position = found + step.length;
     }
-    assert.doesNotMatch(testDriveDmText(DM), /Problems signing in/);
+    assert.match(text, /You will not receive a confirmation email\. This is expected\./);
   });
 
-  it("lists every account with its own code when a request has several", () => {
-    const text = testDriveDmText({
-      tenantLink: DM.tenantLink,
-      accounts: [
-        { account: "a.one@testmail.identitysoon.com", code: "111111" },
-        { account: "b.two@testmail.identitysoon.com", code: "222222" },
-        { account: "c.three@testmail.identitysoon.com", code: "333333" },
-      ],
-    });
-    assert.match(text, /You have 3 accounts\./);
-    assert.match(text, /Username 1: a\.one@testmail\.identitysoon\.com\nOne-time code: `111111`/);
-    assert.match(text, /Username 2: b\.two@testmail\.identitysoon\.com\nOne-time code: `222222`/);
-    assert.match(text, /Username 3: c\.three@testmail\.identitysoon\.com\nOne-time code: `333333`/);
-  });
-
-  it("sends one DM for a multi-account request", async () => {
-    const slack = fakeSlack();
-    const result = await sendTestDriveDm(
-      {
-        ...DM,
-        accounts: [
-          { account: "a.one@testmail.identitysoon.com", code: "111111" },
-          { account: "b.two@testmail.identitysoon.com", code: "222222" },
-        ],
-      },
-      slack.options,
-    );
-    assert.equal(result.status, "sent");
-    assert.equal(slack.calls.filter((call) => call.method === "chat.postMessage").length, 1);
-  });
-});
-
-describe("Outlook draft button", () => {
-  const draft = { tenantLink: DM.tenantLink, accounts: DM.accounts };
-
-  function button(message: ReturnType<typeof testDriveDmMessage>) {
-    const actions = message.blocks?.find((block) => (block as { type?: string }).type === "actions") as {
-      elements: Array<{ action_id: string; style?: string; url?: string }>;
-    };
-    return actions.elements[0]!;
-  }
-
-  it("adds a green link button that opens an Outlook web draft", () => {
-    const element = button(testDriveDmMessage({ accounts: DM.accounts, tenantLink: DM.tenantLink }));
-    assert.equal(element.action_id, "saf_outlook_draft");
-    assert.equal(element.style, "primary");
-    assert.match(element.url ?? "", /^https:\/\/outlook\.office\.com\/mail\/deeplink\/compose\?/);
-  });
-
-  it("can be left out entirely", () => {
-    assert.equal(testDriveDmMessage({ accounts: DM.accounts, tenantLink: DM.tenantLink }, "none").blocks, undefined);
-  });
-
-  it("prefills the tenant link, username and one-time code, with no recipient", () => {
-    const url = new URL(outlookWebDraftUrl(draft));
-    const body = (url.searchParams.get("body") ?? "").replace(/\r\n/g, "\n");
-    assert.equal(url.searchParams.has("to"), false);
-    assert.equal(url.searchParams.get("subject"), "Your SAF Test Drive is ready");
-    assert.match(body, /^Hi \[First Name\],/);
-    assert.match(body, /Welcome to SAF Test Drive!/);
-    assert.match(body, /- Login URL: https:\/\/beta-25503\.identitynow-demo\.com/);
-    assert.match(body, /- Username: jade\.ortiz@testmail\.identitysoon\.com/);
-    assert.match(body, /- One-time code: 261856 \(Please do not share this code\. It expires 60 minutes after delivery\.\)/);
-    assert.match(
-      body,
-      /1\. Browse to our OTP Reset Password experience: https:\/\/company26548-poc\.identitynow-demo\.com\/r\/default\/flow-selection\n/,
-    );
-    assert.match(body, /2\. Select Reset password, then enter your full username \(jade\.ortiz@testmail\.identitysoon\.com\)\./);
-    assert.match(body, /3\. Enter the one-time code \(261856\), and set your own password\./);
-    assert.match(body, /Enjoy the drive,\n\[Your name\]$/);
-  });
-
-  it("lists every account with its own code when a request has several", () => {
-    const url = new URL(
-      outlookWebDraftUrl({
-        tenantLink: DM.tenantLink,
-        accounts: [
-          { account: "a.one@x.test", code: "111111" },
-          { account: "b.two@x.test", code: "222222" },
-          { account: "c.three@x.test", code: "333333" },
-        ],
-      }),
-    );
-    const body = url.searchParams.get("body") ?? "";
-    assert.match(body, /- Username 1: a\.one@x\.test\n  One-time code: 111111/);
-    assert.match(body, /- Username 3: c\.three@x\.test\n  One-time code: 333333/);
-    assert.match(body, /Your evaluation accounts are provisioned and ready/);
-  });
-
-  it("stays under Slack's button URL limit with three accounts", () => {
-    const three = {
-      tenantLink: DM.tenantLink,
-      accounts: [
-        { account: "a".repeat(60) + "@x.test", code: "111111" },
-        { account: "b".repeat(60) + "@x.test", code: "222222" },
-        { account: "c".repeat(60) + "@x.test", code: "333333" },
-      ],
-    };
-    assert.ok(outlookWebDraftUrl(three).length < 3000);
-  });
-
-  it("sends the DM with the draft button first", async () => {
+  it("sends one DM per account, through the same send path", async () => {
     const slack = fakeSlack();
     const result = await sendTestDriveDm(DM, slack.options);
     assert.equal(result.status, "sent");
     const posts = slack.calls.filter((call) => call.method === "chat.postMessage");
     assert.equal(posts.length, 1);
-    assert.match(JSON.stringify(posts[0]?.body.blocks), /outlook\.office\.com/);
-  });
-
-  it("falls back to text only, with the codes, when Slack rejects the blocks", async () => {
-    const rejected = () => Response.json({ ok: false, error: "invalid_blocks" });
-    const slack = fakeSlack({ "chat.postMessage": [rejected()] });
-    const result = await sendTestDriveDm(DM, slack.options);
-    assert.equal(result.status, "sent");
-    const posts = slack.calls.filter((call) => call.method === "chat.postMessage");
-    assert.equal(posts.length, 2);
-    assert.equal(posts[1]?.body.blocks, undefined);
-    assert.match(String(posts[1]?.body.text), /261856/);
-  });
-
-  it("does not hide other Slack errors behind the fallback", async () => {
-    const slack = fakeSlack({ "chat.postMessage": [Response.json({ ok: false, error: "channel_not_found" })] });
-    const result = await sendTestDriveDm(DM, slack.options);
-    assert.equal(result.status, "slack_rejected");
-    assert.equal(slack.calls.filter((call) => call.method === "chat.postMessage").length, 1);
+    assert.equal(posts[0]?.body.blocks, undefined);
+    assert.match(String(posts[0]?.body.text), /261856/);
   });
 });
 

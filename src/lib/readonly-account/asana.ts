@@ -71,6 +71,8 @@ export type AccountSlot = {
   username?: string;
   resetCode?: string;
   resetCodeError?: string;
+  // Set once Slack accepts this account's DM. A saved slot with this value is not sent again.
+  dmSentAt?: string;
 };
 
 export type AsanaAccountJob = {
@@ -604,22 +606,71 @@ export const TOO_MANY_EMAILS_REASON =
 export const MAX_ACCOUNTS_PER_REQUEST = 3;
 const MNDA_LINE = /^\s*MNDA Signed\?:\s*(Yes|No)\s*$/im;
 const CONTACT_LINE = /^\s*Main Contact Email\(s\):[ \t]*(.*)$/im;
+// Written by the intake form as "Prospect/Customer: {Customer}". The spec lists this line; confirm on a live task.
+const PROSPECT_LINE = /^\s*Prospect\/Customer:[ \t]*(.*)$/im;
 
 export type TaskIntake = { mndaSigned: boolean | null; emailCount: number };
 
 export function intakeFromNotes(notes: string): TaskIntake {
   const mnda = notes.match(MNDA_LINE)?.[1]?.toLowerCase();
-  const raw = notes.match(CONTACT_LINE)?.[1] ?? "";
-  const emails = new Set(
-    raw
-      .split(/[\s,;]+/)
-      .map((value) => value.trim().toLowerCase())
-      .filter((value) => EMAIL.test(value)),
-  );
   return {
     mndaSigned: mnda === "yes" ? true : mnda === "no" ? false : null,
-    emailCount: emails.size,
+    emailCount: contactEmailsFromNotes(notes).length,
   };
+}
+
+// The customer's contact emails in the order they were typed, without duplicates. Account 1 gets the
+// first, account 2 the second, and so on, so the order is the mapping.
+export function contactEmailsFromNotes(notes: string): string[] {
+  const raw = notes.match(CONTACT_LINE)?.[1] ?? "";
+  const emails = raw
+    .split(/[\s,;]+/)
+    .map((value) => value.trim().toLowerCase())
+    .filter((value) => EMAIL.test(value));
+  return [...new Set(emails)];
+}
+
+// The customer name the intake form writes. Used only in the requester's DM; not stored.
+export function customerNameFromNotes(notes: string): string {
+  return (notes.match(PROSPECT_LINE)?.[1] ?? "").trim();
+}
+
+// Account emails are kept in their own block, outside the fulfillment block that Power Automate
+// may parse. One line per account, in account order. "none" marks an account with no email.
+const CUSTOMER_EMAILS_START = "--- CUSTOMER EMAILS ---";
+const CUSTOMER_EMAILS_END = "--- END CUSTOMER EMAILS ---";
+
+// The emails for each account, in account order. Once the block exists it is the source, so a
+// later edit to the contact line cannot change which email belongs to which username.
+export function customerEmailsFor(notes: string): string[] {
+  const start = notes.indexOf(CUSTOMER_EMAILS_START);
+  const end = start >= 0 ? notes.indexOf(CUSTOMER_EMAILS_END, start) : -1;
+  if (start < 0 || end < 0) {
+    return contactEmailsFromNotes(notes);
+  }
+  const section = notes.slice(start + CUSTOMER_EMAILS_START.length, end);
+  return section
+    .split("\n")
+    .map((line) => line.match(/^\s*CUSTOMER_EMAIL:\s*(\S+)/)?.[1] ?? null)
+    .filter((value): value is string => value !== null)
+    .map((value) => (value === "none" ? "" : value));
+}
+
+// Writes the mapping block, replacing any earlier one. Text outside the blocks is kept.
+export function withCustomerEmailBlock(
+  notes: string,
+  pairs: Array<{ email: string; username: string }>,
+): string {
+  const lines = pairs.map(
+    (pair) => `CUSTOMER_EMAIL: ${pair.email || "none"} (SANDBOX_ACCOUNT: ${pair.username})`,
+  );
+  const block = `${CUSTOMER_EMAILS_START}\n${lines.join("\n")}\n${CUSTOMER_EMAILS_END}`;
+  const withoutOld = notes.replace(
+    /--- CUSTOMER EMAILS ---[\s\S]*?--- END CUSTOMER EMAILS ---\n?/,
+    "",
+  );
+  const kept = withoutOld.replace(/\s+$/, "");
+  return kept ? `${kept}\n${block}\n` : `${block}\n`;
 }
 
 async function readIntake(
@@ -709,21 +760,56 @@ async function deliverDm(
     return;
   }
   const slackUserId = slackUserIdFromNotes(notes);
-  const result = await sendTestDriveDm(
-    {
-      slackUserId,
-      accounts: allSlots(job).map((slot) => ({ account: signInName(slot), code: slot.resetCode ?? "" })),
-      tenantLink: tenantLink(options.desk),
-    },
-    options.slack,
-  );
-  lastDelivery.set(job, result);
-  if (result.status === "sent") {
-    job.dmSentAt = result.sentAt;
+  const customerName = customerNameFromNotes(notes);
+  const emails = customerEmailsFor(notes);
+  const link = tenantLink(options.desk);
+  const slots = allSlots(job);
+  // One DM per account, in account order. A slot that was already sent is skipped. The loop
+  // stops at the first Slack failure; Resend DM later sends every account again with new codes.
+  let failure: DmResult | null = null;
+  for (const [index, slot] of slots.entries()) {
+    if (slot.dmSentAt) {
+      continue;
+    }
+    const result = await sendTestDriveDm(
+      {
+        slackUserId,
+        customerName,
+        tenantLink: link,
+        account: {
+          account: signInName(slot),
+          code: slot.resetCode ?? "",
+          email: emails[index] || undefined,
+        },
+      },
+      options.slack,
+    );
+    if (result.status !== "sent") {
+      failure = result;
+      break;
+    }
+    slot.dmSentAt = result.sentAt;
     job.dmError = "";
-  } else {
-    job.dmError = result.detail;
+    await persistJob(options.store, job);
   }
+  const total = slots.length;
+  const sentCount = slots.filter((slot) => Boolean(slot.dmSentAt)).length;
+  let delivery: DmResult;
+  if (failure) {
+    const detail = total > 1 ? `${sentCount} of ${total} DMs sent. ${failure.detail}` : failure.detail;
+    delivery = { status: failure.status, detail };
+    job.dmError = detail;
+  } else {
+    const sentAt = slots[total - 1]?.dmSentAt ?? new Date().toISOString();
+    job.dmSentAt = sentAt;
+    job.dmError = "";
+    delivery = {
+      status: "sent",
+      detail: total > 1 ? `${total} of ${total} DMs sent at ${sentAt}.` : `Slack DM sent at ${sentAt}.`,
+      sentAt,
+    };
+  }
+  lastDelivery.set(job, delivery);
   await persistJob(options.store, job);
   // The accounts are recorded whether or not the DM arrived, so the 10-day expiry still applies.
   const expiryStore = expiryStoreFor(options);
@@ -754,16 +840,16 @@ async function deliverDm(
     JSON.stringify({
       timestamp: new Date().toISOString(),
       taskGid: job.asanaTaskGid,
-      deliveryStatus: result.status,
+      deliveryStatus: delivery.status,
     }),
   );
   const token = asanaAccessToken(options.token, options.desk);
   // The time makes each attempt a distinct comment, so a resend is not skipped as a duplicate.
   const at = new Date().toISOString();
   const text =
-    result.status === "sent"
+    delivery.status === "sent"
       ? `SAF Test Drive\nAccess details were sent to the requester by Slack DM at ${at}.`
-      : `SAF Test Drive\nThe Slack DM was not delivered at ${at}. ${result.detail} Use Resend DM in the back desk after fixing the cause.`;
+      : `SAF Test Drive\nThe Slack DM was not delivered at ${at}. ${delivery.detail} Use Resend DM in the back desk after fixing the cause.`;
   try {
     await commentAsanaOnce(job.asanaTaskGid, text, token, options.fetchImpl);
   } catch (error) {
@@ -796,9 +882,11 @@ export async function resendAsanaDm(taskGid: string, options: AsanaCallOptions =
     if (!job.commented) {
       throw new Error("The account is still being set up. Resend the DM after the task is Implemented.");
     }
+    // A resend is for the whole request: every account gets a new code and its own DM.
     for (const slot of allSlots(job)) {
       slot.resetCode = await issueResetCode(client, slot);
       slot.resetCodeError = "";
+      slot.dmSentAt = undefined;
     }
     job.dmSentAt = undefined;
     const notes = await writeTaskResult(job, { ...options, client, desk });
@@ -1334,13 +1422,17 @@ async function writeTaskResult(
     [requireGid(link, options.desk.tenantLinkField)]: linkValue,
     [requireGid(drive, DRIVE_STATUS_FIELD)]: enumOptionGid(drive, DRIVE_STATUS_DONE),
   };
-  const notes = appendFulfillmentNotes(task.notes ?? "", {
-    tenantLink: linkValue,
-    accounts: slots.map((slot) => ({
-      sandboxAccount: signInName(slot),
-      initialPassword: slot.resetCode ?? "",
-    })),
-  });
+  const emails = customerEmailsFor(task.notes ?? "");
+  const notes = withCustomerEmailBlock(
+    appendFulfillmentNotes(task.notes ?? "", {
+      tenantLink: linkValue,
+      accounts: slots.map((slot) => ({
+        sandboxAccount: signInName(slot),
+        initialPassword: slot.resetCode ?? "",
+      })),
+    }),
+    slots.map((slot, index) => ({ email: emails[index] ?? "", username: signInName(slot) })),
+  );
   // Fields and the description are written first. The status changes only after
   // this update succeeds, so a task is never Implemented without its notes.
   await putCustomFields(job.asanaTaskGid, values, token, fetchImpl, notes);
@@ -1356,7 +1448,8 @@ async function writeTaskResult(
   } else {
     await moveTaskToNamedSection(job.asanaTaskGid, options.desk.doneStatus, projectGid, token, fetchImpl);
   }
-  return task.notes ?? "";
+  // The DM reads the Slack user, the customer name and the customer emails from these notes.
+  return notes;
 }
 
 async function moveTaskToNamedSection(

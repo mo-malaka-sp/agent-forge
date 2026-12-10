@@ -39,14 +39,19 @@ export type SlackDmOptions = {
   now?: () => number;
 };
 
+// One Test Drive account. The email is the customer's address for this account; it is read from the
+// Asana task and is never stored in DynamoDB.
 export type DmAccount = {
   account: string;
   code: string;
+  email?: string;
 };
 
+// The requester gets one DM per account, so each one is a separate action.
 export type TestDriveDm = {
   slackUserId: string;
-  accounts: DmAccount[];
+  account: DmAccount;
+  customerName?: string;
   tenantLink: string;
 };
 
@@ -69,53 +74,40 @@ export function slackUserIdFromNotes(notes: string): string {
 // Where the customer resets the password with the one-time code.
 export const OTP_RESET_URL = "https://company26548-poc.identitynow-demo.com/r/default/flow-selection";
 
-// The reset steps. The customer email and the requester's DM both use these, so they always match.
-export function resetSteps(input: { several: boolean; account?: string; code?: string }): string[] {
-  if (input.several) {
-    return [
-      `1. Browse to our OTP Reset Password experience: ${OTP_RESET_URL}`,
-      "2. Select Reset password, then enter the full username of the account you are signing in to.",
-      "3. Enter that account's one-time code, and set your own password. Repeat for each account.",
-    ];
-  }
+// The sign-in steps for one account. The tenant link is last, so the requester finds it after the
+// password is changed.
+export function signInSteps(tenantLink: string): string[] {
   return [
     `1. Browse to our OTP Reset Password experience: ${OTP_RESET_URL}`,
-    `2. Select Reset password, then enter your full username (${input.account ?? ""}).`,
-    `3. Enter the one-time code (${input.code ?? ""}), and set your own password.`,
+    "2. Select Reset password, then enter the full username above.",
+    "3. Enter the one-time code above, and set your own password.",
+    `4. Once your password is changed, sign in to the tenant: ${tenantLink}`,
   ];
 }
 
-// Plain text used as the Slack fallback (notifications, and a DM sent without blocks).
-export function testDriveDmText(input: { accounts: DmAccount[]; tenantLink: string }): string {
-  if (input.accounts.length === 1) {
-    const [only] = input.accounts;
-    return [
-      "Your SAF Test Drive is ready.",
+// The requester's DM for one account. It is plain mrkdwn with no buttons, so there is nothing to
+// click that depends on the requester's browser or mail profile. The username and code are code
+// spans, so Slack does not turn an email-shaped username into a mailto link. The customer name is
+// escaped, so text from the form cannot create a mention or a link.
+export function testDriveDmMessage(input: TestDriveDm): SlackMessage {
+  const name = (input.customerName ?? "").trim();
+  const header = name ? `*Test Drive is ready for ${escapeSlack(name)}*` : "*Your SAF Test Drive is ready*";
+  const email = input.account.email?.trim() ?? "";
+  return {
+    text: [
+      header,
+      ...(email ? [`Customer email: ${escapeSlack(email)}`] : []),
       "",
-      `Tenant: ${input.tenantLink}`,
-      `Username: ${only.account}`,
-      `One-time code: \`${only.code}\` (valid for 60 minutes)`,
+      `Username: \`${input.account.account}\``,
+      `One-time code: \`${input.account.code}\` (valid for 60 minutes)`,
       "",
       "To sign in:",
-      ...resetSteps({ several: false, account: only.account, code: only.code }),
+      ...signInSteps(input.tenantLink),
       "",
+      "You will not receive a confirmation email. This is expected.",
       "Do not share this code. If it has expired, ask your SE to resend it.",
-    ].join("\n");
-  }
-  return [
-    `Your SAF Test Drive is ready. You have ${input.accounts.length} accounts.`,
-    "",
-    `Tenant: ${input.tenantLink}`,
-    ...input.accounts.flatMap((entry, index) => [
-      `Username ${index + 1}: ${entry.account}`,
-      `One-time code: \`${entry.code}\` (valid for 60 minutes)`,
-    ]),
-    "",
-    "To sign in:",
-    ...resetSteps({ several: true }),
-    "",
-    "Do not share these codes. If one has expired, ask your SE to resend it.",
-  ].join("\n");
+    ].join("\n"),
+  };
 }
 
 // Slack treats & < > as control characters, so a reason cannot create a mention or link.
@@ -207,143 +199,9 @@ export function expiryPromptMessage(input: {
   };
 }
 
-// A draft email for the customer: subject, tenant link, usernames and one-time codes, with no
-// recipient. The codes are single-use reset codes for dummy test accounts, valid for 60 minutes.
-// The requester reviews the draft and sends it themselves.
-export const OUTLOOK_WEB_COMPOSE_URL = "https://outlook.office.com/mail/deeplink/compose";
-// Slack limits a button URL to 3000 characters.
-const MAX_BUTTON_URL_LENGTH = 3000;
-
-export type DraftInput = { tenantLink: string; accounts: DmAccount[] };
-
-export function customerEmailTemplate(input: DraftInput): { subject: string; body: string } {
-  const several = input.accounts.length > 1;
-  const first = input.accounts[0];
-  const accountLines = several
-    ? input.accounts.map(
-        (entry, index) =>
-          `- Username ${index + 1}: ${entry.account}\n  One-time code: ${entry.code} (Please do not share this code. It expires 60 minutes after delivery.)`,
-      )
-    : [
-        `- Username: ${first?.account ?? ""}`,
-        `- One-time code: ${first?.code ?? ""} (Please do not share this code. It expires 60 minutes after delivery.)`,
-      ];
-  const steps = resetSteps({ several, account: first?.account, code: first?.code });
-  return {
-    subject: "Your SAF Test Drive is ready",
-    body: [
-      "Hi [First Name],",
-      "",
-      "Welcome to SAF Test Drive!",
-      "",
-      `Your evaluation ${several ? "accounts are" : "account is"} provisioned and ready. Your sign-in details are below:`,
-      "",
-      "Account details:",
-      `- Login URL: ${input.tenantLink}`,
-      ...accountLines,
-      "",
-      "To sign in:",
-      ...steps,
-      "",
-      "We're glad to have you on board and look forward to your feedback!",
-      "",
-      "Enjoy the drive,",
-      "[Your name]",
-    ].join("\n"),
-  };
-}
-
-function checkedButtonUrl(url: string): string {
-  if (url.length > MAX_BUTTON_URL_LENGTH) {
-    throw new Error("The Outlook draft link is too long for a Slack button.");
-  }
-  return url;
-}
-
-// Opens Outlook on the web in the browser.
-export function outlookWebDraftUrl(input: DraftInput): string {
-  const { subject, body } = customerEmailTemplate(input);
-  return checkedButtonUrl(
-    `${OUTLOOK_WEB_COMPOSE_URL}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`,
-  );
-}
-
-// The requester's DM. The button opens a customer email draft. After the click, the button is
-// removed (see the interactions route), so it can only be used once.
-export function testDriveDmMessage(
-  input: { accounts: DmAccount[]; tenantLink: string },
-  draft: "web" | "none" = "web",
-): SlackMessage {
-  const text = testDriveDmText(input);
-  if (draft === "none") {
-    return { text };
-  }
-  const draftInput = { tenantLink: input.tenantLink, accounts: input.accounts };
-  const several = input.accounts.length > 1;
-  const introLine = several
-    ? `Your SAF Test Drive is ready. You have ${input.accounts.length} accounts.`
-    : "Your SAF Test Drive is ready.";
-  return {
-    text,
-    blocks: [
-      { type: "section", text: { type: "mrkdwn", text: `${introLine}\nTenant: ${input.tenantLink}` } },
-      // Each username is a plain_text block. Slack shows it exactly as typed and does not turn it into
-      // a mailto link, so copying it gives the bare address.
-      ...input.accounts.flatMap((entry, index) => [
-        {
-          type: "section",
-          text: { type: "mrkdwn", text: several ? `*Username ${index + 1}:*` : "*Username:*" },
-        },
-        { type: "section", text: { type: "plain_text", text: entry.account, emoji: false } },
-        {
-          type: "section",
-          text: { type: "mrkdwn", text: `One-time code: \`${entry.code}\` (valid for 60 minutes)` },
-        },
-      ]),
-      {
-        type: "section",
-        text: {
-          type: "mrkdwn",
-          text: [
-            "To sign in:",
-            ...resetSteps({
-              several,
-              account: input.accounts[0]?.account,
-              code: input.accounts[0]?.code,
-            }),
-            "",
-            several
-              ? "Do not share these codes. If one has expired, ask your SE to resend it."
-              : "Do not share this code. If it has expired, ask your SE to resend it.",
-          ].join("\n"),
-        },
-      },
-      {
-        type: "actions",
-        elements: [
-          {
-            type: "button",
-            action_id: OUTLOOK_DRAFT_ACTION,
-            style: "primary",
-            text: { type: "plain_text", text: "Draft email to customer" },
-            url: outlookWebDraftUrl(draftInput),
-          },
-        ],
-      },
-    ],
-  };
-}
-
+// Sends the DM for one account. Plain text only, so there is no block that Slack can reject.
 export async function sendTestDriveDm(input: TestDriveDm, options: SlackDmOptions = {}): Promise<DmResult> {
-  // If Slack rejects the button, the DM is sent again without it, so the codes always go out.
-  return deliverDm(
-    input.slackUserId,
-    () => [
-      testDriveDmMessage({ accounts: input.accounts, tenantLink: input.tenantLink }, "web"),
-      testDriveDmMessage({ accounts: input.accounts, tenantLink: input.tenantLink }, "none"),
-    ],
-    options,
-  );
+  return deliverDm(input.slackUserId, () => [testDriveDmMessage(input)], options);
 }
 
 export async function sendDeclineDm(
