@@ -213,7 +213,6 @@ export function expiryAnswerMessage(input: {
   accounts: string[];
   message: string;
 }): SlackMessage {
-  const list = input.accounts.map((account) => `\`${account}\``).join(", ");
   return {
     text: input.message,
     blocks: [
@@ -221,12 +220,8 @@ export function expiryAnswerMessage(input: {
         type: "section",
         text: {
           type: "mrkdwn",
-          text: `Hi <@${input.slackUserId}>,\nYour SAF Test Drive account${input.accounts.length > 1 ? "s" : ""} ${list}.`,
+          text: `Hi <@${input.slackUserId}>,\n${input.message}`,
         },
-      },
-      {
-        type: "context",
-        elements: [{ type: "mrkdwn", text: input.message }],
       },
     ],
   };

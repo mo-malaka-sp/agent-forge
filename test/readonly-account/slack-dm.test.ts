@@ -444,8 +444,9 @@ describe("Expiry prompt", () => {
       message: "Extended for 10 business days, until 2026-12-29. We will ask again when it expires.",
     });
     const types = (message.blocks ?? []).map((block) => (block as { type?: string }).type);
-    assert.deepEqual(types, ["section", "context"]);
+    assert.deepEqual(types, ["section"]);
     assert.equal(JSON.stringify(message.blocks).includes("actions"), false);
+    assert.equal(JSON.stringify(message.blocks).includes("Your SAF Test Drive account"), false);
     assert.match(message.text, /Extended for 10 business days/);
   });
 });
