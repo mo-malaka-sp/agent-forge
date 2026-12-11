@@ -165,7 +165,6 @@ export function testDriveDmMessage(input: TestDriveDm, options: { draft?: boolea
   return {
     text,
     blocks: [
-      { type: "divider" },
       { type: "section", text: { type: "mrkdwn", text } },
       {
         type: "actions",
@@ -179,6 +178,7 @@ export function testDriveDmMessage(input: TestDriveDm, options: { draft?: boolea
           },
         ],
       },
+      { type: "divider" },
     ],
   };
 }
