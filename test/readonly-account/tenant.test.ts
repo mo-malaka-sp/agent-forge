@@ -3,6 +3,8 @@ import { describe, it } from "node:test";
 
 import {
   activateTestAccount,
+  asanaAccountLocation,
+  asanaTaskGidFromLocation,
   createTestAccount,
   findTestAccountByName,
   generateFunTestUser,
@@ -63,6 +65,13 @@ function fakeTenant(routes: Record<string, Route>, clientConfig = config()) {
   };
   return { client: createSailPointClient(clientConfig, fetchImpl), calls };
 }
+
+const SOURCE_READ_ONLY_LEVEL_ID = "a3819e2b-6003-41c4-8161-56c04c08d73a";
+const LEVEL_ROUTE = {
+  "GET /v2026/authorization/custom-user-levels": () => [
+    { id: SOURCE_READ_ONLY_LEVEL_ID, name: "Source Read Only Admin", status: "ACTIVE" },
+  ],
+};
 
 const SOURCE = {
   id: "src-td",
@@ -465,9 +474,10 @@ describe("read-only account activation", () => {
         alias: "maya.chen42",
         lifecycleState: { stateName: "active" },
       }),
+      ...LEVEL_ROUTE,
       "GET /auth-users/v1/ident-1": () => ({
         id: "ident-1",
-        capabilities: ["idn:saf-read-only-admin"],
+        capabilities: ["idn:saf-read-only-admin", SOURCE_READ_ONLY_LEVEL_ID],
       }),
     });
     const result = await activateTestAccount(client, { ...input, identityNowSourceId: "" });
@@ -492,9 +502,10 @@ describe("read-only account activation", () => {
         alias: "maya.chen42",
         lifecycleState: { stateName: "active" },
       }),
+      ...LEVEL_ROUTE,
       "GET /auth-users/v1/ident-1": () => ({
         id: "ident-1",
-        capabilities: ["idn:saf-read-only-admin"],
+        capabilities: ["idn:saf-read-only-admin", SOURCE_READ_ONLY_LEVEL_ID],
       }),
     });
     const result = await activateTestAccount(client, { ...input, identityNowSourceId: "" });
@@ -515,6 +526,7 @@ describe("read-only account activation", () => {
         alias: "maya.chen42",
         lifecycleState: { stateName: "active" },
       }),
+      ...LEVEL_ROUTE,
       "GET /auth-users/v1/ident-1": () => ({ id: "ident-1", capabilities: ["HELPDESK"] }),
       "PATCH /auth-users/v1/ident-1": () => ({}),
     });
@@ -524,8 +536,31 @@ describe("read-only account activation", () => {
     const patches = calls.filter((call) => call.method === "PATCH");
     assert.equal(patches.length, 1);
     assert.deepEqual(patches[0].body, [
-      { op: "replace", path: "/capabilities", value: ["HELPDESK", "idn:saf-read-only-admin"] },
+      { op: "replace", path: "/capabilities", value: ["HELPDESK", "idn:saf-read-only-admin", SOURCE_READ_ONLY_LEVEL_ID] },
     ]);
+  });
+
+  it("stops with a clear error when the Source Read Only Admin level is not active in the tenant", async () => {
+    const { client, calls } = fakeTenant({
+      "POST /identities/v1/process": () => ({ id: "task-1" }),
+      'GET /accounts/v1?filters=sourceId eq "src-admins" and nativeIdentity eq "maya.chen42"':
+        () => [{ id: "acct-1", nativeIdentity: "maya.chen42", identityId: "ident-1" }],
+      'GET /accounts/v1?filters=identityId eq "ident-1" and sourceId eq "src-idn"': () => [
+        { id: "idn-1", disabled: false },
+      ],
+      "GET /identities/v1/ident-1": () => ({
+        id: "ident-1",
+        alias: "maya.chen42",
+        lifecycleState: { stateName: "active" },
+      }),
+      "GET /v2026/authorization/custom-user-levels": () => [
+        { id: "draft-1", name: "Source Read Only Admin", status: "DRAFT" },
+      ],
+      "GET /auth-users/v1/ident-1": () => ({ id: "ident-1", capabilities: ["HELPDESK"] }),
+      "PATCH /auth-users/v1/ident-1": () => ({}),
+    });
+    await assert.rejects(activateTestAccount(client, input), /Source Read Only Admin" User Level is missing or not active/);
+    assert.equal(calls.some((call) => call.method === "PATCH"), false);
   });
 
   it("skips the capability patch when the identity already has it", async () => {
@@ -541,9 +576,10 @@ describe("read-only account activation", () => {
         alias: "maya.chen42",
         lifecycleState: { stateName: "active" },
       }),
+      ...LEVEL_ROUTE,
       "GET /auth-users/v1/ident-1": () => ({
         id: "ident-1",
-        capabilities: ["idn:saf-read-only-admin"],
+        capabilities: ["idn:saf-read-only-admin", SOURCE_READ_ONLY_LEVEL_ID],
       }),
     });
     const result = await activateTestAccount(client, input);
@@ -564,6 +600,7 @@ describe("read-only account activation", () => {
         alias: "maya.chen42",
         lifecycleState: { stateName: "active" },
       }),
+      ...LEVEL_ROUTE,
       "GET /auth-users/v1/ident-1": () => ({ __httpStatus: 404, message: "not found" }),
     });
     const result = await activateTestAccount(client, input);
@@ -588,6 +625,7 @@ describe("read-only account activation", () => {
       }),
       "POST /identities/v1/ident-1/set-lifecycle-state": () => ({}),
       "POST /identities-accounts/v1/ident-1/enable": () => ({ id: "task-2" }),
+      ...LEVEL_ROUTE,
       "GET /auth-users/v1/ident-1": () => ({ id: "ident-1", capabilities: [] }),
       "PATCH /auth-users/v1/ident-1": () => ({}),
     });
@@ -615,6 +653,7 @@ describe("read-only account activation", () => {
         alias: "Maya Chen",
         lifecycleState: { stateName: "active" },
       }),
+      ...LEVEL_ROUTE,
       "GET /auth-users/v1/ident-1": () => ({ id: "ident-1", capabilities: [] }),
       "PATCH /auth-users/v1/ident-1": () => ({}),
       "POST /beta/identities/invite": () => ({ id: "invite-task" }),
@@ -643,6 +682,7 @@ describe("read-only account activation", () => {
         alias: "maya.chen",
         lifecycleState: { stateName: "active" },
       }),
+      ...LEVEL_ROUTE,
       "GET /auth-users/v1/ident-1": () => ({ id: "ident-1", capabilities: [] }),
       "PATCH /auth-users/v1/ident-1": () => ({}),
       "POST /beta/identities/invite": () => ({ id: "invite-task" }),
@@ -669,7 +709,8 @@ const READY_ACCOUNT = {
     alias: "Maya Chen",
     lifecycleState: { stateName: "active" },
   }),
-  "GET /auth-users/v1/ident-1": () => ({ id: "ident-1", capabilities: ["idn:saf-read-only-admin"] }),
+  ...LEVEL_ROUTE,
+  "GET /auth-users/v1/ident-1": () => ({ id: "ident-1", capabilities: ["idn:saf-read-only-admin", SOURCE_READ_ONLY_LEVEL_ID] }),
   "POST /beta/identities/invite": () => ({ id: "invite-task" }),
 };
 
@@ -986,5 +1027,20 @@ describe("removing a test drive account", () => {
     await removeTestDriveAccount(client, { identityId: null, accountName: "happy.falcon8754" }, noWait);
     assert.ok(calls.some((call) => call.method === "DELETE" && call.path === "/accounts/v1/acct-1"));
     assert.equal(calls.filter((call) => call.path === "/v3/identities/ident-1").length, 0);
+  });
+});
+
+describe("Asana task id in the account location", () => {
+  it("round-trips the task id and stores no link", () => {
+    const location = asanaAccountLocation("1208123456789012");
+    assert.equal(location, "SAF Test Drive 1208123456789012");
+    assert.equal(asanaTaskGidFromLocation(location), "1208123456789012");
+    assert.doesNotMatch(location, /asana:|https?:\/\//);
+  });
+
+  it("returns an empty id for locations without a task id", () => {
+    assert.equal(asanaTaskGidFromLocation("SAF Test Drive"), "");
+    assert.equal(asanaTaskGidFromLocation("SAF Test Drive asana:1208123456789012"), "");
+    assert.equal(asanaTaskGidFromLocation("Lead SE 1208123456789012"), "");
   });
 });

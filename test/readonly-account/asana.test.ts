@@ -56,6 +56,13 @@ function config(): SailPointSetupConfig {
 
 type Call = { method: string; path: string; body: unknown };
 
+const SOURCE_READ_ONLY_LEVEL_ID = "a3819e2b-6003-41c4-8161-56c04c08d73a";
+const LEVEL_ROUTE = {
+  "GET /v2026/authorization/custom-user-levels": () => [
+    { id: SOURCE_READ_ONLY_LEVEL_ID, name: "Source Read Only Admin", status: "ACTIVE" },
+  ],
+};
+
 function fakeTenant(routes: Record<string, (call: Call) => unknown>) {
   const calls: Call[] = [];
   const fetchImpl: typeof fetch = async (url, init) => {
@@ -88,7 +95,7 @@ const WAITING_ACCOUNT = {
       id: "acct-1",
       nativeIdentity: "luis.stone",
       identityId: "ident-1",
-      attributes: { id: "luis.stone", location: `SAF Test Drive asana:${TASK_GID}` },
+      attributes: { id: "luis.stone", location: `SAF Test Drive ${TASK_GID}` },
     },
   ],
 };
@@ -390,9 +397,10 @@ const READY_ROUTES = {
   'GET /accounts/v1?filters=identityId eq "ident-1" and sourceId eq "src-idn"': () => [
     { id: "idn-1", disabled: false },
   ],
+  ...LEVEL_ROUTE,
   "GET /auth-users/v1/ident-1": () => ({
     id: "ident-1",
-    capabilities: ["idn:saf-read-only-admin"],
+    capabilities: ["idn:saf-read-only-admin", SOURCE_READ_ONLY_LEVEL_ID],
   }),
   "POST /beta/identities/invite": () => ({ id: "invite-task" }),
 };
@@ -413,13 +421,14 @@ function rememberedAccounts() {
     ];
     identityRoutes[`GET /auth-users/v1/${id}`] = () => ({
       id,
-      capabilities: ["idn:saf-read-only-admin"],
+      capabilities: ["idn:saf-read-only-admin", SOURCE_READ_ONLY_LEVEL_ID],
     });
   }
   return {
     accounts,
     routes: {
       ...identityRoutes,
+      ...LEVEL_ROUTE,
       "GET /accounts/v1": (call: Call) => {
         const nativeIdentity = call.path.match(/nativeIdentity eq "([^"]+)"/)?.[1];
         if (nativeIdentity) {
@@ -699,6 +708,7 @@ CUSTOMER_EMAIL: none (SANDBOX_ACCOUNT: happy.panda2222)
     const { client } = fakeTenant({
       ...READY_ROUTES,
       ...WAITING_ACCOUNT,
+      ...LEVEL_ROUTE,
       "GET /auth-users/v1/ident-1": () => ({ id: "ident-1", capabilities: [] }),
       "PATCH /auth-users/v1/ident-1": () => ({}),
       'GET /accounts/v1?filters=identityId eq "ident-1" and sourceId eq "src-idn"': () => [],
@@ -777,7 +787,7 @@ CUSTOMER_EMAIL: none (SANDBOX_ACCOUNT: happy.panda2222)
             "e-mail": "mo.malaka+rosa@sailpoint.com",
             type: "TestDrive",
             status: "active",
-            location: `SAF Test Drive asana:${TASK_GID}`,
+            location: `SAF Test Drive ${TASK_GID}`,
           },
         },
       ],
@@ -799,9 +809,10 @@ CUSTOMER_EMAIL: none (SANDBOX_ACCOUNT: happy.panda2222)
       'GET /accounts/v1?filters=identityId eq "ident-rosa" and sourceId eq "src-idn"': () => [
         { id: "idn-rosa", disabled: false },
       ],
+      ...LEVEL_ROUTE,
       "GET /auth-users/v1/ident-rosa": () => ({
         id: "ident-rosa",
-        capabilities: ["idn:saf-read-only-admin"],
+        capabilities: ["idn:saf-read-only-admin", SOURCE_READ_ONLY_LEVEL_ID],
       }),
     });
     const statuses = await finishPendingAsanaAccounts({
@@ -1204,7 +1215,8 @@ REASON: Tenant unavailable.
       'GET /accounts/v1?filters=identityId eq "ident-2" and sourceId eq "src-idn"': () => [
         { id: "idn-2", disabled: false },
       ],
-      "GET /auth-users/v1/ident-2": () => ({ id: "ident-2", capabilities: ["idn:saf-read-only-admin"] }),
+      ...LEVEL_ROUTE,
+      "GET /auth-users/v1/ident-2": () => ({ id: "ident-2", capabilities: ["idn:saf-read-only-admin", SOURCE_READ_ONLY_LEVEL_ID] }),
     };
     const { client } = fakeTenant({ ...READY_ROUTES, ...secondIdentity, ...routes });
     const store = memoryStore();

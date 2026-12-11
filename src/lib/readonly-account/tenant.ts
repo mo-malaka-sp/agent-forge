@@ -493,7 +493,7 @@ export async function setupTenant(client: Client): Promise<SetupResult> {
       steps.push({
         label: "Access grant",
         status: "ok",
-        detail: `${SAF_READONLY_CAPABILITY} is set on each identity at activation`,
+        detail: `${SAF_READONLY_CAPABILITY} and the ${SOURCE_READ_ONLY_LEVEL_NAME} level are set on each identity at activation`,
       });
       return { ok: true, steps };
     }
@@ -963,8 +963,14 @@ export function requestedUser(
   };
 }
 
+// The account's location is "SAF Test Drive <taskGid>". It holds only the Asana task id, never a link.
 export function asanaAccountLocation(taskGid: string): string {
-  return `${CAMPAIGN_LOCATION} asana:${taskGid}`;
+  return `${CAMPAIGN_LOCATION} ${taskGid}`;
+}
+
+// The task id from an account location, or "" when the location has no task id.
+export function asanaTaskGidFromLocation(location: string): string {
+  return location.match(/^SAF Test Drive (\d{5,20})$/)?.[1] ?? "";
 }
 
 function identityUsesEmail(identity: JsonRecord, email: string): boolean {
@@ -1087,7 +1093,7 @@ export async function findAsanaDriveAccounts(client: Client): Promise<
   const found: Array<{ taskGid: string; user: TestUser; refs: TenantRefs }> = [];
   for (const account of accounts) {
     const attributes = record(account.attributes);
-    const taskGid = text(attributes.location).match(/asana:(\d{5,20})$/)?.[1] ?? "";
+    const taskGid = asanaTaskGidFromLocation(text(attributes.location));
     const id = text(account.nativeIdentity) || text(attributes["e-mail"]) || text(attributes.id);
     if (!taskGid || !id) {
       continue;
@@ -1219,8 +1225,28 @@ export async function createTestAccount(
 
 const PROFILE_PROCESS_ATTEMPT = 5;
 
-// Option B: make sure the identity's auth-user has the read-only capability.
-// Returns false while the auth-user does not exist yet, so activation waits.
+export const SOURCE_READ_ONLY_LEVEL_NAME = "Source Read Only Admin";
+
+// The Source Read Only Admin User Level is created in the tenant, and its id is the capability
+// value the UI writes to the auth-user. The id differs per tenant, so it is looked up by name.
+async function sourceReadOnlyLevelId(client: Client): Promise<string> {
+  const levels = await client.request("GET", "/v2026/authorization/custom-user-levels", undefined, "application/json", {
+    "X-SailPoint-Experimental": "true",
+  });
+  const match = (Array.isArray(levels) ? levels : [])
+    .map((level) => record(level))
+    .find((level) => text(level.name) === SOURCE_READ_ONLY_LEVEL_NAME && text(level.status) === "ACTIVE");
+  const id = text(match?.id);
+  if (!id) {
+    throw new Error(
+      `The "${SOURCE_READ_ONLY_LEVEL_NAME}" User Level is missing or not active in this tenant. Create and publish it, then try again.`,
+    );
+  }
+  return id;
+}
+
+// Option B: make sure the identity's auth-user has the read-only capability and the Source Read Only
+// Admin level id. Returns false while the auth-user does not exist yet, so activation waits.
 async function ensureReadonlyCapability(client: Client, identityId: string): Promise<boolean> {
   const path = `/auth-users/v1/${encodeURIComponent(identityId)}`;
   const authUser = await client.request("GET", path).then(
@@ -1238,12 +1264,13 @@ async function ensureReadonlyCapability(client: Client, identityId: string): Pro
   const current = Array.isArray(authUser.capabilities)
     ? authUser.capabilities.map((value) => text(value)).filter(Boolean)
     : [];
-  if (current.includes(SAF_READONLY_CAPABILITY)) {
+  const levelId = await sourceReadOnlyLevelId(client);
+  const wanted = [SAF_READONLY_CAPABILITY, levelId];
+  const missing = wanted.filter((capability) => !current.includes(capability));
+  if (missing.length === 0) {
     return true;
   }
-  await patch(client, path, [
-    { op: "replace", path: "/capabilities", value: [...current, SAF_READONLY_CAPABILITY] },
-  ]);
+  await patch(client, path, [{ op: "replace", path: "/capabilities", value: [...current, ...missing] }]);
   return true;
 }
 
