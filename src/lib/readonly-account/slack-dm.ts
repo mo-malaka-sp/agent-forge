@@ -148,7 +148,7 @@ export function testDriveDmMessage(input: TestDriveDm, options: { draft?: boolea
     ...(email ? [`Customer email: ${escapeSlack(email)}`] : []),
     "",
     `Username: \`${input.account.account}\``,
-    `One-time code: \`${input.account.code}\` (valid for 60 minutes)`,
+    `One-time code: \`${input.account.code}\` (valid for 72 hours)`,
     "",
     sendLine,
     "```",

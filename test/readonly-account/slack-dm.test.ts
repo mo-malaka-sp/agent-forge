@@ -232,7 +232,7 @@ describe("Test Drive DM message", () => {
   it("keeps the text and adds a button that opens the draft to the customer", () => {
     const message = testDriveDmMessage({ ...DM, account: { ...DM.account, email: "buyer@acme.example" } });
     assert.match(message.text, /Username: `jade\.ortiz@testmail\.identitysoon\.com`/);
-    assert.match(message.text, /One-time code: `261856` \(valid for 60 minutes\)/);
+    assert.match(message.text, /One-time code: `261856` \(valid for 72 hours\)/);
     const actions = (message.blocks as Array<{ type: string; elements?: Array<{ action_id: string; url: string }> }>).find(
       (block) => block.type === "actions",
     );
