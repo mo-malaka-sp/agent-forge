@@ -345,9 +345,9 @@ describe("Test Drive DM message", () => {
     const text = testDriveDmMessage(DM).text;
     const steps = [
       `1. Browse to our OTP Reset Password experience: ${OTP_RESET_URL}`,
-      "2. Select Reset password, then enter the full username above.",
-      "3. Enter the one-time code above, and set your own password.",
-      `4. Once your password is changed, sign in to the tenant: ${DM.tenantLink}`,
+      "2. Select Reset password, then enter the username listed above.",
+      "3. Enter the one-time code. You will be prompted to set your own password.",
+      `4. Once your password is changed, sign in to the Test Drive using your new credentials: ${DM.tenantLink}`,
     ];
     let position = 0;
     for (const step of steps) {

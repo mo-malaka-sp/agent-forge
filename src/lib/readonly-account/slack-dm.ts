@@ -84,14 +84,14 @@ export function slackUserIdFromNotes(notes: string): string {
 // Where the customer resets the password with the one-time code.
 export const OTP_RESET_URL = "https://company26548-poc.identitynow-demo.com/r/default/flow-selection";
 
-// The sign-in steps for one account. The tenant link is last, so the requester finds it after the
-// password is changed.
+// The sign-in steps for one account, shared by the DM and the draft email so the wording matches.
+// The tenant link is last, so the customer finds it after the password is changed.
 export function signInSteps(tenantLink: string): string[] {
   return [
     `1. Browse to our OTP Reset Password experience: ${OTP_RESET_URL}`,
-    "2. Select Reset password, then enter the full username above.",
-    "3. Enter the one-time code above, and set your own password.",
-    `4. Once your password is changed, sign in to the tenant: ${tenantLink}`,
+    "2. Select Reset password, then enter the username listed above.",
+    "3. Enter the one-time code. You will be prompted to set your own password.",
+    `4. Once your password is changed, sign in to the Test Drive using your new credentials: ${tenantLink}`,
   ];
 }
 
@@ -119,10 +119,7 @@ export function customerDraftUrl(input: TestDriveDm): string | null {
     `- One-time code: ${input.account.code} (This code will expire within 72 hours)`,
     "",
     "To sign in:",
-    `1. Browse to our OTP Reset Password experience: ${OTP_RESET_URL}`,
-    "2. Select Reset password, then enter the username listed above.",
-    "3. Enter the one-time code. You will be prompted to set your own password.",
-    `4. Once your password is changed, sign in to the Test Drive using your new credentials: ${input.tenantLink}`,
+    ...signInSteps(input.tenantLink),
     "",
     "We're glad to have you on board and look forward to your feedback!",
     "",
@@ -135,8 +132,8 @@ export function customerDraftUrl(input: TestDriveDm): string | null {
 }
 
 // The requester's DM for one account. The text is mrkdwn. With the draft option, a button under it
-// opens the customer draft in Outlook. The interactions route removes the button after the click, so
-// it can only be used once. The username and code are code spans, so Slack does not turn an
+// opens the customer draft in Outlook. The button stays on the DM after a click so the requester
+// can open the draft again if needed. The username and code are code spans, so Slack does not turn an
 // email-shaped username into a mailto link. The customer name is escaped, so text from the form cannot
 // create a mention or a link.
 export function testDriveDmMessage(input: TestDriveDm, options: { draft?: boolean } = {}): SlackMessage {
@@ -169,6 +166,7 @@ export function testDriveDmMessage(input: TestDriveDm, options: { draft?: boolea
   return {
     text,
     blocks: [
+      { type: "divider" },
       { type: "section", text: { type: "mrkdwn", text } },
       {
         type: "actions",

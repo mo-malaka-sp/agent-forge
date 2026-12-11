@@ -68,11 +68,8 @@ async function POSTUnscoped(request: Request): Promise<Response> {
   const action = payload.actions?.[0];
   const original = payload.message;
   if (action?.action_id === OUTLOOK_DRAFT_ACTION) {
-    // The link already opened in the requester's browser. Replace the DM without the button so it
-    // cannot be used twice. The message text and codes are kept exactly as Slack sent them.
-    if (original?.text && original.blocks) {
-      await replyToResponseUrl(payload.response_url, withoutButtons(original, "Email draft opened."), true);
-    }
+    // The link already opened in the requester's browser. Leave the DM and button as-is so the
+    // requester can open the draft again if needed.
     return new Response(null, { status: 200 });
   }
   const parsed = parseExpiryAction(action?.value ?? "");
