@@ -1,6 +1,6 @@
 import { withFeatureTenant } from "@/lib/isc/feature-tenant";
 import { sailPointClientForDesk } from "@/lib/readonly-account/asana-desk";
-import { finishPendingAsanaAccounts } from "@/lib/readonly-account/asana";
+import { finishPendingAsanaAccounts, loadExpiryTaskContext } from "@/lib/readonly-account/asana";
 import { finishTestDriveAnswers } from "@/lib/readonly-account/expiry";
 import { replyToResponseUrl } from "@/lib/readonly-account/slack-dm";
 import { removeTestDriveAccount } from "@/lib/readonly-account/tenant";
@@ -18,6 +18,7 @@ async function POSTUnscoped(request: Request) {
   // Asana provisioning, and cap deprovisions per tick.
   const [expiryResult, jobsResult] = await Promise.allSettled([
     finishTestDriveAnswers(getSafPocStore(), {
+      loadTaskContext: (taskGid) => loadExpiryTaskContext(taskGid),
       deprovision: (entry, opts) =>
         removeTestDriveAccount(
           sailPointClientForDesk(),

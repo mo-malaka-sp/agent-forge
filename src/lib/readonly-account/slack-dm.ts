@@ -109,8 +109,6 @@ export function customerDraftUrl(input: TestDriveDm): string | null {
   const name = (input.customerName ?? "").trim();
   const subject = `Your SAF Test Drive is ready${name ? ` for ${name}` : ""}`;
   const body = [
-    "Hi [First Name],",
-    "",
     "Welcome to SAF Test Drive!",
     "",
     "Your evaluation account is provisioned and ready. Your sign-in details are below:",
@@ -118,15 +116,17 @@ export function customerDraftUrl(input: TestDriveDm): string | null {
     "Account details:",
     `- Login URL: ${input.tenantLink}`,
     `- Username: ${input.account.account}`,
-    `- One-time code: ${input.account.code} (Please do not share this code. It expires 60 minutes after delivery.)`,
+    `- One-time code: ${input.account.code} (This code will expire within 72 hours)`,
     "",
     "To sign in:",
-    ...signInSteps(input.tenantLink),
+    `1. Browse to our OTP Reset Password experience: ${OTP_RESET_URL}`,
+    "2. Select Reset password, then enter the username listed above.",
+    "3. Enter the one-time code. You will be prompted to set your own password.",
+    `4. Once your password is changed, sign in to the Test Drive using your new credentials: ${input.tenantLink}`,
     "",
     "We're glad to have you on board and look forward to your feedback!",
     "",
     "Enjoy the drive,",
-    "[Your name]",
   ].join("\n");
   const email = input.account.email?.trim() ?? "";
   const to = PLAIN_EMAIL.test(email) ? `to=${encodeURIComponent(email)}&` : "";
@@ -143,19 +143,25 @@ export function testDriveDmMessage(input: TestDriveDm, options: { draft?: boolea
   const name = (input.customerName ?? "").trim();
   const header = name ? `*Test Drive is ready for ${escapeSlack(name)}*` : "*Your SAF Test Drive is ready*";
   const email = input.account.email?.trim() ?? "";
+  const sendLine = email
+    ? `Send the following credentials and instructions to ${escapeSlack(email)}`
+    : "Send the following credentials and instructions to the customer";
   const text = [
-      header,
-      ...(email ? [`Customer email: ${escapeSlack(email)}`] : []),
-      "",
-      `Username: \`${input.account.account}\``,
-      `One-time code: \`${input.account.code}\` (valid for 60 minutes)`,
-      "",
-      "To sign in:",
-      ...signInSteps(input.tenantLink),
-      "",
-      "You will not receive a confirmation email. This is expected.",
-      "Do not share this code. If it has expired, ask your SE to resend it.",
-    ].join("\n");
+    header,
+    ...(email ? [`Customer email: ${escapeSlack(email)}`] : []),
+    "",
+    `Username: \`${input.account.account}\``,
+    `One-time code: \`${input.account.code}\` (valid for 60 minutes)`,
+    "",
+    sendLine,
+    "```",
+    `Username: ${input.account.account}`,
+    `One-time code: ${input.account.code} (valid for 72 hours)`,
+    "",
+    "To sign in:",
+    ...signInSteps(input.tenantLink),
+    "```",
+  ].join("\n");
   const draft = options.draft === false ? null : customerDraftUrl(input);
   if (!draft) {
     return { text };
@@ -181,7 +187,7 @@ export function testDriveDmMessage(input: TestDriveDm, options: { draft?: boolea
 }
 
 // Slack treats & < > as control characters, so a reason cannot create a mention or link.
-function escapeSlack(value: string): string {
+export function escapeSlack(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 

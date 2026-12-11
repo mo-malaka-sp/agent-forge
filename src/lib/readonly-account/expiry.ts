@@ -1,6 +1,7 @@
 import type { SafPocStore } from "@/lib/saf-poc/storage";
 
 import {
+  escapeSlack,
   expiryAnswerMessage,
   sendExpiryPromptDm,
   type DmResult,
@@ -246,6 +247,17 @@ function quotedList(names: string[]): string {
   return names.map((name) => `\`${name}\``).join(", ");
 }
 
+// The requester's removal message. The customer name and emails come from the Asana task at answer time,
+// never from DynamoDB. An account with no known email is named by its username instead.
+function removedMessage(removed: string[], context: ExpiryTaskContext | null | undefined): string {
+  const people = removed.map((account) => context?.emailByAccount?.[account.toLowerCase()] ?? account);
+  const name = context?.customerName?.trim();
+  const forName = name ? ` for ${escapeSlack(name)}` : "";
+  return `SAF Test Drive accounts${forName} have been de-provisioned for the following users ${people
+    .map(escapeSlack)
+    .join(", ")}`;
+}
+
 // Applies the requester's answer. Only the Slack user the record was sent to may answer.
 export async function decideTestDriveExpiry(
   store: SafPocStore,
@@ -254,6 +266,8 @@ export async function decideTestDriveExpiry(
     now?: Date;
     // Removes the account and identity from the tenant, or checks existence when checkOnly is true.
     deprovision: (entry: ExpiryAccount, opts?: { checkOnly?: boolean }) => Promise<DeprovisionOutcome | void>;
+    // What the task says about the request. Only used for the removal message.
+    context?: ExpiryTaskContext | null;
   },
 ): Promise<ExpiryDecisionResult> {
   const now = options.now ?? new Date();
@@ -309,7 +323,7 @@ export async function decideTestDriveExpiry(
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : "SailPoint did not remove the account.";
-      const done = removed.length > 0 ? `Removed ${quotedList(removed)}. ` : "";
+      const done = removed.length > 0 ? `${removedMessage(removed, options.context)}. ` : "";
       return { ok: false, message: `${done}Could not remove ${entry.account}. ${reason} Try again.` };
     }
   }
@@ -330,11 +344,10 @@ export async function decideTestDriveExpiry(
     };
   }
   await store.put<ExpiryRecord>(key, { ...record, removedAt: now.toISOString() });
-  const plural = removed.length > 1 ? "s" : "";
-  const note = missing.length > 0 ? ` Could not find ${quotedList(missing)} in SailPoint.` : "";
+  const note = missing.length > 0 ? `. Could not find ${quotedList(missing)} in SailPoint.` : "";
   return {
     ok: true,
-    message: `Removed ${quotedList(removed)}. The account${plural} will not sign in again.${note}`,
+    message: `${removedMessage(removed, options.context)}${note}`,
   };
 }
 
@@ -385,7 +398,10 @@ export async function requestTestDriveAnswer(
     ...(input.prompt ? { prompt: input.prompt } : {}),
   };
   await store.put<ExpiryRecord>(key, { ...record, answer });
-  return { ok: true, message: "Working on it…" };
+  return {
+    ok: true,
+    message: input.action === "deprovision" ? "Deprovision request received." : "Working on it…",
+  };
 }
 
 // Carries out saved answers. Runs from the scheduled tick, which can run on any instance, so each
@@ -395,6 +411,7 @@ export async function finishTestDriveAnswers(
   options: {
     now?: Date;
     deprovision: (entry: ExpiryAccount, opts?: { checkOnly?: boolean }) => Promise<DeprovisionOutcome | void>;
+    loadTaskContext?: (taskGid: string) => Promise<ExpiryTaskContext | null>;
     reply: AnswerReply;
     maxPerTick?: number;
   },
@@ -427,6 +444,8 @@ export async function finishTestDriveAnswers(
     };
     await store.put<ExpiryRecord>(key, { ...record, answer: claimed });
 
+    const context =
+      claimed.action === "deprovision" ? await loadContext(options.loadTaskContext, record.taskGid) : null;
     let result: ExpiryDecisionResult;
     const timedOut =
       claimed.action === "deprovision" &&
@@ -444,7 +463,7 @@ export async function finishTestDriveAnswers(
         result = await decideTestDriveExpiry(
           store,
           { taskGid: record.taskGid, userId: record.slackUserId, action: claimed.action },
-          { now, deprovision: options.deprovision },
+          { now, deprovision: options.deprovision, context },
         );
       } catch (error) {
         console.error(

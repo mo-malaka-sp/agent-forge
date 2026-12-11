@@ -257,6 +257,39 @@ describe("Test Drive DM message", () => {
     assert.ok(body.includes(DM.tenantLink));
   });
 
+  it("uses the approved email text, with the account details filled in", () => {
+    const url = new URL(
+      customerDraftUrl({
+        slackUserId: "U0AUACHKTDF",
+        tenantLink: "https://company26548-poc.identitynow-demo.com",
+        account: { account: "lively.lemur5837", code: "976373" },
+      }) ?? "",
+    );
+    assert.equal(
+      url.searchParams.get("body"),
+      [
+        "Welcome to SAF Test Drive!",
+        "",
+        "Your evaluation account is provisioned and ready. Your sign-in details are below:",
+        "",
+        "Account details:",
+        "- Login URL: https://company26548-poc.identitynow-demo.com",
+        "- Username: lively.lemur5837",
+        "- One-time code: 976373 (This code will expire within 72 hours)",
+        "",
+        "To sign in:",
+        "1. Browse to our OTP Reset Password experience: https://company26548-poc.identitynow-demo.com/r/default/flow-selection",
+        "2. Select Reset password, then enter the username listed above.",
+        "3. Enter the one-time code. You will be prompted to set your own password.",
+        "4. Once your password is changed, sign in to the Test Drive using your new credentials: https://company26548-poc.identitynow-demo.com",
+        "",
+        "We're glad to have you on board and look forward to your feedback!",
+        "",
+        "Enjoy the drive,",
+      ].join("\n"),
+    );
+  });
+
   it("leaves the To line out when the customer email is not a plain address", () => {
     const url = new URL(
       customerDraftUrl({ ...DM, account: { ...DM.account, email: "Mo Malaka <mo@acme.example>" } }) ?? "",
@@ -322,7 +355,13 @@ describe("Test Drive DM message", () => {
       assert.ok(found >= position, step);
       position = found + step.length;
     }
-    assert.match(text, /You will not receive a confirmation email\. This is expected\./);
+    assert.match(text, /Send the following credentials and instructions to the customer\n```\nUsername:/);
+    assert.match(text, /One-time code: 261856 \(valid for 72 hours\)/);
+  });
+
+  it("addresses the copyable credentials block to the customer email when known", () => {
+    const text = testDriveDmMessage({ ...DM, account: { ...DM.account, email: "buyer@acme.example" } }).text;
+    assert.match(text, /Send the following credentials and instructions to buyer@acme\.example\n```\nUsername:/);
   });
 
   it("sends one DM per account, through the same send path", async () => {

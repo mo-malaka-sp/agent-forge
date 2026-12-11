@@ -416,6 +416,7 @@ describe("Saved expiry answers", () => {
       prompt: PROMPT,
     });
     assert.equal(result.ok, true);
+    assert.equal(result.message, "Deprovision request received.");
     assert.equal(stored(store).answer?.action, "deprovision");
     assert.equal(stored(store).answer?.attempts, 0);
     assert.equal(stored(store).removedAt, undefined);
@@ -457,7 +458,7 @@ describe("Saved expiry answers", () => {
     assert.equal(stored(store).answer, undefined);
     assert.equal(replies.length, 1);
     assert.equal(replies[0].replace, true);
-    assert.match(replies[0].text, /Removed/);
+    assert.match(replies[0].text, /have been de-provisioned for the following users/);
   });
 
   it("carries out a saved extension", async () => {
@@ -564,6 +565,30 @@ describe("Removing when SailPoint has nothing to remove", () => {
     assert.equal(stored(store).removedAt, undefined);
   });
 
+  it("names the customer and their emails in the removal message", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const result = await decideTestDriveExpiry(
+      store,
+      { taskGid: TASK, userId: REQUESTER, action: "deprovision" },
+      {
+        now: new Date("2026-12-15T11:00:00.000Z"),
+        deprovision: async () => "removed",
+        context: {
+          customerName: "Acme Corp",
+          emailByAccount: {
+            "happy.panda2222@testmail.identitysoon.com": "one@acme.example",
+            "brave.otter3333@testmail.identitysoon.com": "two@acme.example",
+          },
+        },
+      },
+    );
+    assert.equal(
+      result.message,
+      "SAF Test Drive accounts for Acme Corp have been de-provisioned for the following users one@acme.example, two@acme.example",
+    );
+  });
+
   it("names the accounts it could not find when others were removed", async () => {
     const store = memorySafStore();
     await recordTwoAccounts(store);
@@ -576,7 +601,7 @@ describe("Removing when SailPoint has nothing to remove", () => {
       },
     );
     assert.equal(result.ok, true);
-    assert.match(result.message, /^Removed `happy\.panda2222@testmail\.identitysoon\.com`\. The account will not sign in again\./);
+    assert.match(result.message, /^SAF Test Drive accounts have been de-provisioned for the following users happy\.panda2222@testmail\.identitysoon\.com\. Could not find `brave/);
     assert.match(result.message, /Could not find `brave\.otter3333@testmail\.identitysoon\.com` in SailPoint\./);
     assert.equal(stored(store).removedAt, "2026-12-15T11:00:00.000Z");
   });
@@ -626,7 +651,7 @@ describe("Pending deprovision across ticks", () => {
     assert.deepEqual(second, { checked: 1, finished: 1, failed: 0, pending: 0 });
     assert.deepEqual(seenCheckOnly, [true, true]);
     assert.equal(replies.length, 1);
-    assert.match(replies[0].text, /Removed/);
+    assert.match(replies[0].text, /have been de-provisioned for the following users/);
     assert.equal(stored(store).answer, undefined);
     assert.equal(stored(store).removedAt, "2026-12-15T11:02:00.000Z");
   });
@@ -689,7 +714,10 @@ describe("Pending deprovision across ticks", () => {
     assert.deepEqual(calls, [{ id: "id-2", checkOnly: true }]);
     assert.equal(replies.length, 1);
     assert.doesNotMatch(replies[0].text, /Could not find/);
-    assert.match(replies[0].text, /^Removed `happy\.panda2222@testmail\.identitysoon\.com`, `brave\.otter3333@testmail\.identitysoon\.com`\. The accounts will not sign in again\.$/);
+    assert.equal(
+      replies[0].text,
+      "SAF Test Drive accounts have been de-provisioned for the following users happy.panda2222@testmail.identitysoon.com, brave.otter3333@testmail.identitysoon.com",
+    );
     assert.equal(stored(store).removedAt, "2026-12-15T11:02:00.000Z");
   });
 
