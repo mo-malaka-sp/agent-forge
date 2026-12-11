@@ -28,7 +28,10 @@ import {
   adminAccountMessage,
   ADMIN_DEPROVISION_ACTION,
   ADMIN_EXTEND_ACTION,
+  OTP_DEPROVISION_ACTION,
+  otpDeprovisionValue,
   otpPromptMessage,
+  parseOtpDeprovisionValue,
   parseResetOtpValue,
   RESET_OTP_ACTION,
   resetOtpValue,
@@ -126,7 +129,7 @@ describe("Reset OTP button and follow-up DM", () => {
     assert.ok(buttons.some((button) => button.action_id === "saf_outlook_draft"), "the draft button stays");
   });
 
-  it("builds a follow-up DM with customer name, account, email, and Reset OTP button", () => {
+  it("builds a follow-up DM with customer name, account, email, Reset OTP, and Deprovision with confirm", () => {
     const message = otpPromptMessage({
       slackUserId: REQUESTER,
       taskGid: TASK,
@@ -136,21 +139,69 @@ describe("Reset OTP button and follow-up DM", () => {
       customerName: "Acme",
     });
     const buttons = buttonsOf(message);
-    assert.equal(buttons.length, 1);
+    assert.equal(buttons.length, 2);
     assert.equal(buttons[0]?.action_id, RESET_OTP_ACTION);
     assert.equal(buttons[0]?.value, `reset_otp:${TASK}:1`);
     assert.equal((buttons[0]?.text as { text: string }).text, "Reset OTP");
+    assert.equal(buttons[1]?.action_id, OTP_DEPROVISION_ACTION);
+    assert.equal(buttons[1]?.value, `deprovision_account:${TASK}:1`);
+    assert.equal((buttons[1]?.text as { text: string }).text, "Deprovision");
+    assert.ok(buttons[1]?.confirm, "deprovision has a confirmation dialog");
     const body = JSON.stringify(message.blocks);
     assert.match(body, /Acme/);
     assert.match(body, /brave\.otter3333@testmail\.identitysoon\.com/);
     assert.match(body, /buyer@acme\.example/);
   });
 
-  it("round-trips the value and rejects anything else", () => {
+  it("round-trips both button values and rejects anything else", () => {
     assert.deepEqual(parseResetOtpValue(resetOtpValue(TASK, 2)), { taskGid: TASK, index: 2 });
     assert.equal(parseResetOtpValue(`reset_otp:${TASK}:3`), null);
     assert.equal(parseResetOtpValue(`extend:${TASK}`), null);
     assert.equal(parseResetOtpValue("reset_otp:abc:0"), null);
+
+    assert.deepEqual(parseOtpDeprovisionValue(otpDeprovisionValue(TASK, 1)), { taskGid: TASK, index: 1 });
+    assert.equal(parseOtpDeprovisionValue(`deprovision_account:${TASK}:3`), null);
+    assert.equal(parseOtpDeprovisionValue(`deprovision:${TASK}`), null);
+  });
+
+  it("deprovisions only the selected account from a follow-up DM and keeps other accounts active", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const removedIds: string[] = [];
+
+    const queued = await requestTestDriveAnswer(store, {
+      taskGid: TASK,
+      userId: REQUESTER,
+      action: "deprovision",
+      accountIndex: 1,
+    });
+    assert.equal(queued.ok, true);
+
+    await finishTestDriveAnswers(store, {
+      deprovision: async (entry) => {
+        removedIds.push(entry.account);
+        return "removed";
+      },
+      reply: async () => {},
+    });
+
+    assert.deepEqual(removedIds, [ACCOUNT_TWO]);
+    const saved = await store.get<ExpiryRecord>(expiryKey(TASK));
+    assert.equal(saved?.removedAt, undefined, "task stays active while account 0 is still active");
+    assert.equal(saved?.accounts[0]?.removedAt, undefined);
+    assert.ok(saved?.accounts[1]?.removedAt, "account 1 is marked removed");
+
+    // Reset OTP is refused for the removed account.
+    const otpAfter = await refreshResetOtp(
+      store,
+      { taskGid: TASK, index: 1, userId: REQUESTER },
+      {
+        inspect: async () => ({ codeIssuedAt: null, passwordSetAt: null }),
+        refresh: async () => ({ message: { text: "unused" } }),
+      },
+    );
+    assert.equal(otpAfter.ok, false);
+    assert.match(otpAfter.ok ? "" : otpAfter.message, /already removed/);
   });
 });
 

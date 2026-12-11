@@ -46,6 +46,8 @@ export type ExpiryAccount = {
   otpPromptedAt?: string;
   // Set once SailPoint confirms the customer has set a password or logged in.
   activatedAt?: string;
+  // Set if this individual account was deprovisioned from a follow-up DM.
+  removedAt?: string;
 };
 
 export type ExpiryRecord = {
@@ -64,6 +66,8 @@ export type ExpiryRecord = {
 export type PendingAnswer = {
   action: ExpiryAction;
   requestedAt: string;
+  // When set, deprovision applies only to this account index rather than the whole task.
+  accountIndex?: number;
   // Who answered. A requester answer replies in the DM; an admin answer updates the admin channel message.
   source?: AnswerSource;
   // The Slack user who clicked, kept for the audit log.
@@ -280,7 +284,7 @@ function removedMessage(removed: string[], context: ExpiryTaskContext | null | u
 // Applies the requester's answer. Only the Slack user the record was sent to may answer.
 export async function decideTestDriveExpiry(
   store: SafPocStore,
-  input: { taskGid: string; userId: string; action: ExpiryAction },
+  input: { taskGid: string; userId: string; action: ExpiryAction; accountIndex?: number },
   options: {
     now?: Date;
     // Removes the account and identity from the tenant, or checks existence when checkOnly is true.
@@ -315,9 +319,24 @@ export async function decideTestDriveExpiry(
       message: `Extended for ${extensionLabel()}, until ${expiresAt.slice(0, 10)}. We will ask again when it expires.`,
     };
   }
+  const singleIndex = input.accountIndex;
+  const targets =
+    singleIndex !== undefined
+      ? record.accounts[singleIndex]
+        ? [record.accounts[singleIndex]!]
+        : []
+      : record.accounts.filter((entry) => !entry.removedAt);
+  if (singleIndex !== undefined) {
+    if (targets.length === 0) {
+      return { ok: false, message: "This account was not found on the request." };
+    }
+    if (targets[0]!.removedAt) {
+      return { ok: true, message: "This Test Drive account was already removed." };
+    }
+  }
   // With neither an identity id nor a sign-in name there is nothing to find. Say so, rather than
   // mark it removed.
-  const unlinked = record.accounts.find((entry) => !entry.identityId && !entry.signInName && !entry.account);
+  const unlinked = targets.find((entry) => !entry.identityId && !entry.signInName && !entry.account);
   if (unlinked) {
     return { ok: false, message: "Could not find these accounts in SailPoint. Ask an SE to remove them." };
   }
@@ -327,7 +346,7 @@ export async function decideTestDriveExpiry(
   const missing: string[] = [];
   const pending: string[] = [];
   const alreadyRemoving = new Set(record.answer?.removingAccounts ?? []);
-  for (const entry of record.accounts) {
+  for (const entry of targets) {
     if (alreadyRemoved.has(entry.account)) {
       continue;
     }
@@ -362,7 +381,20 @@ export async function decideTestDriveExpiry(
       message: `Could not find ${quotedList(missing)} in SailPoint, so nothing was removed. It may already be gone, or the request may name the wrong account. Ask an SE to check.`,
     };
   }
-  await store.put<ExpiryRecord>(key, { ...record, removedAt: now.toISOString() });
+  const removedAt = now.toISOString();
+  if (singleIndex !== undefined) {
+    const nextAccounts = record.accounts.map((entry, idx) =>
+      idx === singleIndex ? { ...entry, removedAt } : entry,
+    );
+    const allRemoved = nextAccounts.every((entry) => Boolean(entry.removedAt));
+    await store.put<ExpiryRecord>(key, {
+      ...record,
+      accounts: nextAccounts,
+      ...(allRemoved ? { removedAt } : {}),
+    });
+  } else {
+    await store.put<ExpiryRecord>(key, { ...record, removedAt });
+  }
   const note = missing.length > 0 ? `. Could not find ${quotedList(missing)} in SailPoint.` : "";
   return {
     ok: true,
@@ -392,6 +424,7 @@ export async function requestTestDriveAnswer(
     // The Slack user who clicked. For a requester answer this must be the record's requester.
     userId: string;
     action: ExpiryAction;
+    accountIndex?: number;
     source?: AnswerSource;
     responseUrl?: string;
     prompt?: PendingAnswer["prompt"];
@@ -410,6 +443,15 @@ export async function requestTestDriveAnswer(
   if (record.removedAt) {
     return { ok: false, message: "These Test Drive accounts were already removed." };
   }
+  if (input.accountIndex !== undefined) {
+    const target = record.accounts[input.accountIndex];
+    if (!target) {
+      return { ok: false, message: "This account was not found on the request." };
+    }
+    if (target.removedAt) {
+      return { ok: false, message: "This Test Drive account was already removed." };
+    }
+  }
   if (record.answer) {
     return { ok: false, message: "Already working on this request." };
   }
@@ -418,6 +460,7 @@ export async function requestTestDriveAnswer(
     requestedAt: now.toISOString(),
     attempts: 0,
     // DynamoDB rejects undefined, so optional fields are left out rather than set to undefined.
+    ...(input.accountIndex !== undefined ? { accountIndex: input.accountIndex } : {}),
     ...(source === "admin" ? { source, actorId: input.userId } : {}),
     ...(input.responseUrl ? { responseUrl: input.responseUrl } : {}),
     ...(input.prompt ? { prompt: input.prompt } : {}),
@@ -490,7 +533,12 @@ export async function finishTestDriveAnswers(
       try {
         result = await decideTestDriveExpiry(
           store,
-          { taskGid: record.taskGid, userId: record.slackUserId, action: claimed.action },
+          {
+            taskGid: record.taskGid,
+            userId: record.slackUserId,
+            action: claimed.action,
+            ...(claimed.accountIndex !== undefined ? { accountIndex: claimed.accountIndex } : {}),
+          },
           { now, deprovision: options.deprovision, context },
         );
       } catch (error) {

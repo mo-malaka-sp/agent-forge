@@ -17,6 +17,7 @@ export const EXPIRY_DEPROVISION_ACTION = "saf_expiry_deprovision";
 export const OUTLOOK_DRAFT_ACTION = "saf_outlook_draft";
 // The requester's DM button that issues a new one-time code for one account and rewrites the DM.
 export const RESET_OTP_ACTION = "saf_reset_otp";
+export const OTP_DEPROVISION_ACTION = "saf_otp_deprovision";
 // Admin channel buttons. Only allowlisted admins can use them (see admin-channel.ts).
 export const ADMIN_EXTEND_ACTION = "saf_admin_extend";
 export const ADMIN_DEPROVISION_ACTION = "saf_admin_deprovision";
@@ -201,6 +202,18 @@ export function parseResetOtpValue(value: string): { taskGid: string; index: num
   return { taskGid: match[1]!, index: Number(match[2]) };
 }
 
+export function otpDeprovisionValue(taskGid: string, index: number): string {
+  return `deprovision_account:${taskGid}:${index}`;
+}
+
+export function parseOtpDeprovisionValue(value: string): { taskGid: string; index: number } | null {
+  const match = /^deprovision_account:([0-9]{5,20}):([0-2])$/.exec(value.trim());
+  if (!match) {
+    return null;
+  }
+  return { taskGid: match[1]!, index: Number(match[2]) };
+}
+
 // Slack treats & < > as control characters, so a reason cannot create a mention or link.
 export function escapeSlack(value: string): string {
   return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -348,6 +361,22 @@ export function otpPromptMessage(input: OtpPromptInput): SlackMessage {
             style: "primary",
             text: { type: "plain_text", text: "Reset OTP" },
             value: resetOtpValue(input.taskGid, input.index),
+          },
+          {
+            type: "button",
+            action_id: OTP_DEPROVISION_ACTION,
+            style: "danger",
+            text: { type: "plain_text", text: "Deprovision" },
+            value: otpDeprovisionValue(input.taskGid, input.index),
+            confirm: {
+              title: { type: "plain_text", text: "Deprovision this account?" },
+              text: {
+                type: "plain_text",
+                text: `Remove ${input.account} from SailPoint. Other accounts on this request will not be affected.`,
+              },
+              confirm: { type: "plain_text", text: "Deprovision" },
+              deny: { type: "plain_text", text: "Cancel" },
+            },
           },
         ],
       },

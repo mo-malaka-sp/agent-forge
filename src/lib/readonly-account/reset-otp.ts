@@ -79,6 +79,9 @@ export async function refreshResetOtp(
   if (!record.accounts[input.index]) {
     return { ok: false, message: "This account was not found on the request." };
   }
+  if (record.accounts[input.index]?.removedAt) {
+    return { ok: false, message: "This Test Drive account was already removed." };
+  }
 
   let state: ResetOtpState;
   try {
@@ -188,7 +191,7 @@ export async function sweepUnactivatedOtpAccounts(
         break;
       }
       const entry = (updatedAccounts ?? record.accounts)[index]!;
-      if (entry.activatedAt || entry.otpPromptedAt) {
+      if (entry.removedAt || entry.activatedAt || entry.otpPromptedAt) {
         continue;
       }
       const issuedAt = entry.codeIssuedAt ?? record.createdAt;

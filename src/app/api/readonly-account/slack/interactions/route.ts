@@ -15,8 +15,10 @@ import {
   ADMIN_EXTEND_ACTION,
   EXPIRY_DEPROVISION_ACTION,
   EXPIRY_EXTEND_ACTION,
+  OTP_DEPROVISION_ACTION,
   OUTLOOK_DRAFT_ACTION,
   RESET_OTP_ACTION,
+  parseOtpDeprovisionValue,
   parseResetOtpValue,
   replyToResponseUrl,
 } from "@/lib/readonly-account/slack-dm";
@@ -164,6 +166,40 @@ async function POSTUnscoped(request: Request): Promise<Response> {
   }
   if (actionId === ADMIN_EXTEND_ACTION || actionId === ADMIN_DEPROVISION_ACTION) {
     await answerFromAdminChannel(actionId, value, userId, responseUrl);
+    return new Response(null, { status: 200 });
+  }
+  if (actionId === OTP_DEPROVISION_ACTION) {
+    const parsedOtp = parseOtpDeprovisionValue(value);
+    const original = payload.message;
+    if (!parsedOtp || !SLACK_USER_ID.test(userId)) {
+      return new Response(null, { status: 200 });
+    }
+    let queued: ExpiryDecisionResult;
+    try {
+      queued = await requestTestDriveAnswer(getSafPocStore(), {
+        taskGid: parsedOtp.taskGid,
+        userId,
+        action: "deprovision",
+        accountIndex: parsedOtp.index,
+        responseUrl,
+        prompt: original?.text && original.blocks ? { text: original.text, blocks: original.blocks } : undefined,
+      });
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          timestamp: new Date().toISOString(),
+          kind: "otp-deprovision-request",
+          taskGid: parsedOtp.taskGid,
+          error: error instanceof Error ? error.message : "unknown_error",
+        }),
+      );
+      queued = { ok: false, message: "Something went wrong. Try the button again." };
+    }
+    if (queued.ok && original?.text && original.blocks) {
+      await replyToResponseUrl(responseUrl, withoutButtons(original, queued.message), true);
+    } else {
+      await replyToResponseUrl(responseUrl, { text: queued.message }, false);
+    }
     return new Response(null, { status: 200 });
   }
   if (actionId !== EXPIRY_EXTEND_ACTION && actionId !== EXPIRY_DEPROVISION_ACTION) {
