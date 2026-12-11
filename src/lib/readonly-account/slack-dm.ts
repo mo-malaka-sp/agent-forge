@@ -106,10 +106,9 @@ const PLAIN_EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 // username and one-time code for this account. The requester reviews the draft and sends it.
 // Returns null when the link would be too long for a Slack button.
 export function customerDraftUrl(input: TestDriveDm): string | null {
-  const name = (input.customerName ?? "").trim();
-  const subject = `Your SAF Test Drive is ready${name ? ` for ${name}` : ""}`;
+  const subject = "SailPoint SAF Test Drive";
   const body = [
-    "Welcome to SAF Test Drive!",
+    "Welcome to SailPoint’s SAF Test Drive!",
     "",
     "Your evaluation account is provisioned and ready. Your sign-in details are below:",
     "",

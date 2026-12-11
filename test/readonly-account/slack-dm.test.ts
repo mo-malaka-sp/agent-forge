@@ -250,7 +250,7 @@ describe("Test Drive DM message", () => {
         account: { ...DM.account, email: "buyer@acme.example" },
       }) ?? "",
     );
-    assert.equal(url.searchParams.get("subject"), "Your SAF Test Drive is ready for Acme Corp");
+    assert.equal(url.searchParams.get("subject"), "SailPoint SAF Test Drive");
     const body = url.searchParams.get("body") ?? "";
     assert.match(body, /Username: jade\.ortiz@testmail\.identitysoon\.com/);
     assert.match(body, /One-time code: 261856/);
@@ -268,7 +268,7 @@ describe("Test Drive DM message", () => {
     assert.equal(
       url.searchParams.get("body"),
       [
-        "Welcome to SAF Test Drive!",
+        "Welcome to SailPoint’s SAF Test Drive!",
         "",
         "Your evaluation account is provisioned and ready. Your sign-in details are below:",
         "",
@@ -298,7 +298,7 @@ describe("Test Drive DM message", () => {
   });
 
   it("leaves the button out when the draft is too long for a Slack button, and the DM still has its text", () => {
-    const message = testDriveDmMessage({ ...DM, customerName: "x".repeat(2600) });
+    const message = testDriveDmMessage({ ...DM, tenantLink: `https://${"x".repeat(2600)}.example.com` });
     assert.equal(message.blocks, undefined);
     assert.match(message.text, /Username: `jade\.ortiz@testmail\.identitysoon\.com`/);
   });
