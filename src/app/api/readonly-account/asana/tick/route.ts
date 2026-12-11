@@ -1,5 +1,6 @@
 import { withFeatureTenant } from "@/lib/isc/feature-tenant";
 import { sailPointClientForDesk } from "@/lib/readonly-account/asana-desk";
+import { updateAdminAccountMessage } from "@/lib/readonly-account/admin-channel";
 import { finishPendingAsanaAccounts, loadExpiryTaskContext } from "@/lib/readonly-account/asana";
 import { finishTestDriveAnswers } from "@/lib/readonly-account/expiry";
 import { replyToResponseUrl } from "@/lib/readonly-account/slack-dm";
@@ -29,6 +30,11 @@ async function POSTUnscoped(request: Request) {
           { checkOnly: opts?.checkOnly },
         ),
       reply: replyToResponseUrl,
+      // An admin's answer updates the admin channel message, with the names read from Asana.
+      adminReply: async (taskGid, result) => {
+        const context = await loadExpiryTaskContext(taskGid).catch(() => null);
+        await updateAdminAccountMessage(getSafPocStore(), taskGid, { context, status: result.message });
+      },
     }),
     finishPendingAsanaAccounts(),
   ]);

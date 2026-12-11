@@ -15,6 +15,11 @@ const USER_ERRORS = new Set(["user_not_found", "users_not_found", "user_not_visi
 export const EXPIRY_EXTEND_ACTION = "saf_expiry_extend";
 export const EXPIRY_DEPROVISION_ACTION = "saf_expiry_deprovision";
 export const OUTLOOK_DRAFT_ACTION = "saf_outlook_draft";
+// The requester's DM button that issues a new one-time code for one account and rewrites the DM.
+export const RESET_OTP_ACTION = "saf_reset_otp";
+// Admin channel buttons. Only allowlisted admins can use them (see admin-channel.ts).
+export const ADMIN_EXTEND_ACTION = "saf_admin_extend";
+export const ADMIN_DEPROVISION_ACTION = "saf_admin_deprovision";
 
 export type DmOutcome =
   | "sent"
@@ -59,7 +64,7 @@ export type TestDriveDm = {
   tenantLink: string;
 };
 
-type SlackMessage = { text: string; blocks?: unknown[] };
+export type SlackMessage = { text: string; blocks?: unknown[] };
 
 type SlackReply = {
   ok: boolean;
@@ -67,6 +72,7 @@ type SlackReply = {
   transient?: boolean;
   retryAfterMs?: number;
   channel?: { id?: string };
+  ts?: string;
 };
 
 // The submission message link, as Slack's permalink format gives it. The DM link is built from the
@@ -159,28 +165,40 @@ export function testDriveDmMessage(input: TestDriveDm, options: { draft?: boolea
     "```",
   ].join("\n");
   const draft = options.draft === false ? null : customerDraftUrl(input);
-  if (!draft) {
+  const buttons: unknown[] = [];
+  if (draft) {
+    buttons.push({
+      type: "button",
+      action_id: OUTLOOK_DRAFT_ACTION,
+      style: "primary",
+      text: { type: "plain_text", text: "Draft email to customer" },
+      url: draft,
+    });
+  }
+  if (buttons.length === 0) {
     return { text };
   }
   return {
     text,
     blocks: [
       { type: "section", text: { type: "mrkdwn", text } },
-      {
-        type: "actions",
-        elements: [
-          {
-            type: "button",
-            action_id: OUTLOOK_DRAFT_ACTION,
-            style: "primary",
-            text: { type: "plain_text", text: "Draft email to customer" },
-            url: draft,
-          },
-        ],
-      },
+      { type: "actions", elements: buttons },
       { type: "divider" },
     ],
   };
+}
+
+// The Reset OTP button value: the Asana task id and the account's position in the request.
+export function resetOtpValue(taskGid: string, index: number): string {
+  return `reset_otp:${taskGid}:${index}`;
+}
+
+export function parseResetOtpValue(value: string): { taskGid: string; index: number } | null {
+  const match = /^reset_otp:([0-9]{5,20}):([0-2])$/.exec(value.trim());
+  if (!match) {
+    return null;
+  }
+  return { taskGid: match[1]!, index: Number(match[2]) };
 }
 
 // Slack treats & < > as control characters, so a reason cannot create a mention or link.
@@ -287,6 +305,184 @@ export function expiryPromptMessage(input: ExpiryPromptInput): SlackMessage {
       },
     ],
   };
+}
+
+// Follow-up DM sent when a Test Drive account has not been activated after the check delay.
+// Includes the customer name and email (read from Asana at render time) and the Reset OTP button.
+export type OtpPromptInput = {
+  slackUserId: string;
+  taskGid: string;
+  index: number;
+  account: string;
+  email?: string;
+  customerName?: string;
+};
+
+export function otpPromptMessage(input: OtpPromptInput): SlackMessage {
+  const name = (input.customerName ?? "").trim();
+  const forName = name ? ` for *${escapeSlack(name)}*` : "";
+  const accountLine = input.email
+    ? `- \`${input.account}\` (${escapeSlack(input.email)})`
+    : `- \`${input.account}\``;
+  const text = `SAF Test Drive follow-up${name ? ` for ${name}` : ""}: ${input.account} has not logged in yet. Use Reset OTP to issue a new one-time code.`;
+  return {
+    text,
+    blocks: [
+      {
+        type: "section",
+        text: {
+          type: "mrkdwn",
+          text: [
+            `Hi <@${input.slackUserId}>,`,
+            `The SAF Test Drive account${forName} has not logged in yet and its one-time code may have expired. Need a new code?`,
+            accountLine,
+          ].join("\n"),
+        },
+      },
+      {
+        type: "actions",
+        elements: [
+          {
+            type: "button",
+            action_id: RESET_OTP_ACTION,
+            style: "primary",
+            text: { type: "plain_text", text: "Reset OTP" },
+            value: resetOtpValue(input.taskGid, input.index),
+          },
+        ],
+      },
+    ],
+  };
+}
+
+export async function sendOtpPromptDm(
+  input: OtpPromptInput,
+  options: SlackDmOptions = {},
+): Promise<DmResult> {
+  return deliverDm(input.slackUserId, () => [otpPromptMessage(input)], options);
+}
+
+// One account in the admin channel message. The email is shown here by design: the admin channel is
+// the team's own view of each request. Customer emails still never go to a submission thread.
+export type AdminAccount = { account: string; email?: string };
+
+export type AdminAccountInput = {
+  taskGid: string;
+  customerName?: string;
+  accounts: AdminAccount[];
+  // The last result, shown under the accounts (for example "Extended until ...").
+  status?: string;
+  // Buttons are shown only while the accounts still exist in SailPoint.
+  active: boolean;
+};
+
+// The single admin channel message for one Asana task. Extend and Deprovision carry the task id.
+// Deprovision asks for confirmation first, because it removes the accounts.
+export function adminAccountMessage(input: AdminAccountInput): SlackMessage {
+  const name = (input.customerName ?? "").trim();
+  const header = `*SAF Test Drive${name ? ` for ${escapeSlack(name)}` : ""}*`;
+  const lines = input.accounts.map(
+    (entry) => `- Username: \`${entry.account}\`${entry.email ? ` | Email: ${escapeSlack(entry.email)}` : ""}`,
+  );
+  const text = [header, ...lines, `Asana task: ${input.taskGid}`].join("\n");
+  const blocks: unknown[] = [{ type: "section", text: { type: "mrkdwn", text } }];
+  if (input.status) {
+    blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: escapeSlack(input.status) }] });
+  }
+  if (input.active) {
+    blocks.push({
+      type: "actions",
+      elements: [
+        {
+          type: "button",
+          action_id: ADMIN_EXTEND_ACTION,
+          style: "primary",
+          text: { type: "plain_text", text: "Extend 10 days" },
+          value: `extend:${input.taskGid}`,
+        },
+        {
+          type: "button",
+          action_id: ADMIN_DEPROVISION_ACTION,
+          style: "danger",
+          text: { type: "plain_text", text: "Deprovision" },
+          value: `deprovision:${input.taskGid}`,
+          confirm: {
+            title: { type: "plain_text", text: "Deprovision these accounts?" },
+            text: {
+              type: "plain_text",
+              text: "The accounts and identities are removed from SailPoint. This cannot be undone.",
+            },
+            confirm: { type: "plain_text", text: "Deprovision" },
+            deny: { type: "plain_text", text: "Cancel" },
+            style: "danger",
+          },
+        },
+      ],
+    });
+  }
+  const names = input.accounts.map((entry) => entry.account).join(", ");
+  return { text: `SAF Test Drive admin${name ? ` for ${name}` : ""}: ${names}`, blocks };
+}
+
+export type ChannelResult = { status: DmOutcome; detail: string; ts?: string };
+
+// Posts one message to a channel the bot is in. Returns the message timestamp so it can be updated.
+export async function postChannelMessage(
+  input: { channel: string; text: string; blocks?: unknown[] },
+  options: SlackDmOptions = {},
+): Promise<ChannelResult> {
+  const token = (options.token ?? process.env.SLACK_BOT_TOKEN ?? "").trim();
+  if (!token) {
+    return { status: "missing_slack_credentials", detail: "Slack bot token is not set. The channel message was not posted." };
+  }
+  if (!SLACK_CHANNEL_ID.test(input.channel)) {
+    return { status: "invalid_thread", detail: "The Slack channel is not valid. The channel message was not posted." };
+  }
+  const posted = await callWithRetry(
+    token,
+    "chat.postMessage",
+    {
+      channel: input.channel,
+      text: input.text,
+      ...(input.blocks ? { blocks: input.blocks } : {}),
+      unfurl_links: false,
+      unfurl_media: false,
+    },
+    options,
+  );
+  if (!posted.ok) {
+    return { ...failure(posted, "chat.postMessage") };
+  }
+  return { status: "sent", detail: "Slack channel message posted.", ts: posted.ts };
+}
+
+// Replaces the text and blocks of a message the bot posted earlier.
+export async function updateChannelMessage(
+  input: { channel: string; ts: string; text: string; blocks?: unknown[] },
+  options: SlackDmOptions = {},
+): Promise<ChannelResult> {
+  const token = (options.token ?? process.env.SLACK_BOT_TOKEN ?? "").trim();
+  if (!token) {
+    return { status: "missing_slack_credentials", detail: "Slack bot token is not set. The channel message was not updated." };
+  }
+  if (!SLACK_CHANNEL_ID.test(input.channel) || !SLACK_THREAD_TS.test(input.ts)) {
+    return { status: "invalid_thread", detail: "The Slack channel message is not valid. It was not updated." };
+  }
+  const updated = await callWithRetry(
+    token,
+    "chat.update",
+    {
+      channel: input.channel,
+      ts: input.ts,
+      text: input.text,
+      ...(input.blocks ? { blocks: input.blocks } : {}),
+    },
+    options,
+  );
+  if (!updated.ok) {
+    return { ...failure(updated, "chat.update") };
+  }
+  return { status: "sent", detail: "Slack channel message updated.", ts: input.ts };
 }
 
 // Sends the DM for one account. If Slack rejects the draft button, the DM is sent again as plain
@@ -498,14 +694,14 @@ async function callSlack(
   if (response.status >= 500) {
     return { ok: false, transient: true };
   }
-  let payload: { ok?: boolean; error?: string; channel?: { id?: string } } = {};
+  let payload: { ok?: boolean; error?: string; channel?: { id?: string }; ts?: string } = {};
   try {
     payload = (await response.json()) as typeof payload;
   } catch {
     return { ok: false, transient: true };
   }
   if (payload.ok === true) {
-    return { ok: true, channel: payload.channel };
+    return { ok: true, channel: payload.channel, ts: payload.ts };
   }
   // Only the error code is kept. The token and the message text never leave this module.
   return { ok: false, error: payload.error ?? "unknown_error" };

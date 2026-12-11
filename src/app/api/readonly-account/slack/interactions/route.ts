@@ -1,20 +1,32 @@
+import { after } from "next/server";
+
 import { withFeatureTenant } from "@/lib/isc/feature-tenant";
+import { isAdminSlackUser } from "@/lib/readonly-account/admin-channel";
+import { refreshResetOtpDm, resetOtpStateFor } from "@/lib/readonly-account/asana";
 import {
   parseExpiryAction,
   requestTestDriveAnswer,
   type ExpiryDecisionResult,
 } from "@/lib/readonly-account/expiry";
+import { refreshResetOtp } from "@/lib/readonly-account/reset-otp";
 import { verifySlackSignature } from "@/lib/readonly-account/slack-signature";
 import {
+  ADMIN_DEPROVISION_ACTION,
+  ADMIN_EXTEND_ACTION,
+  EXPIRY_DEPROVISION_ACTION,
+  EXPIRY_EXTEND_ACTION,
   OUTLOOK_DRAFT_ACTION,
+  RESET_OTP_ACTION,
+  parseResetOtpValue,
   replyToResponseUrl,
 } from "@/lib/readonly-account/slack-dm";
 import { getSafPocStore } from "@/lib/saf-poc/storage";
 
 export const runtime = "nodejs";
 
-// Slack button clicks for the 10-business-day expiry prompt. Every request is verified
-// against the app's signing secret before it is read.
+// Slack button clicks for the Test Drive DM and the admin channel. Every request is verified
+// against the app's signing secret before it is read. Each button is routed by its action_id first,
+// so an admin click never reaches the requester check and a requester click never reaches the admin check.
 type SlackAction = { action_id?: string; value?: string };
 type SlackMessage = { text?: string; blocks?: Array<{ type?: string }> };
 type SlackPayload = {
@@ -50,6 +62,76 @@ function withoutButtons(message: SlackMessage, note: string) {
   };
 }
 
+// The requester's Reset OTP click. The DM is rewritten after the response is sent, because issuing a
+// code calls SailPoint and Asana, which can take longer than Slack waits for an acknowledgment.
+async function resetOtpFromDm(value: string, userId: string, responseUrl: string | undefined) {
+  const parsed = parseResetOtpValue(value);
+  if (!parsed || !SLACK_USER_ID.test(userId)) {
+    return;
+  }
+  const outcome = await refreshResetOtp(
+    getSafPocStore(),
+    { taskGid: parsed.taskGid, index: parsed.index, userId },
+    { inspect: (input) => resetOtpStateFor(input), refresh: (input) => refreshResetOtpDm(input) },
+  );
+  if (outcome.ok) {
+    // Replaces the DM, so the old code cannot be copied from it again.
+    await replyToResponseUrl(responseUrl, outcome.message, true);
+  } else {
+    await replyToResponseUrl(responseUrl, { text: outcome.message }, false);
+  }
+}
+
+// An admin's Extend or Deprovision click from the admin channel. Only the allowlist may press these.
+// The result is shown on the admin channel message when the scheduled tick finishes the answer.
+async function answerFromAdminChannel(
+  actionId: string,
+  value: string,
+  userId: string,
+  responseUrl: string | undefined,
+) {
+  const parsed = parseExpiryAction(value);
+  const expected = actionId === ADMIN_EXTEND_ACTION ? "extend" : "deprovision";
+  if (!parsed || parsed.action !== expected || !SLACK_USER_ID.test(userId)) {
+    return;
+  }
+  if (!isAdminSlackUser(userId)) {
+    await replyToResponseUrl(responseUrl, { text: "Only SAF Test Drive admins can use these buttons." }, false);
+    return;
+  }
+  let queued: ExpiryDecisionResult;
+  try {
+    queued = await requestTestDriveAnswer(getSafPocStore(), {
+      taskGid: parsed.taskGid,
+      userId,
+      action: parsed.action,
+      source: "admin",
+    });
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        kind: "admin-action",
+        taskGid: parsed.taskGid,
+        error: error instanceof Error ? error.message : "unknown_error",
+      }),
+    );
+    queued = { ok: false, message: "Something went wrong. Try the button again." };
+  }
+  // Audit trail: who asked for which action on which task, and whether it was accepted.
+  console.log(
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      kind: "admin-action",
+      taskGid: parsed.taskGid,
+      action: parsed.action,
+      actorId: userId,
+      accepted: queued.ok,
+    }),
+  );
+  await replyToResponseUrl(responseUrl, { text: queued.message }, false);
+}
+
 async function POSTUnscoped(request: Request): Promise<Response> {
   const body = await request.text();
   const verified = verifySlackSignature({
@@ -66,14 +148,30 @@ async function POSTUnscoped(request: Request): Promise<Response> {
     return new Response(null, { status: 200 });
   }
   const action = payload.actions?.[0];
-  const original = payload.message;
-  if (action?.action_id === OUTLOOK_DRAFT_ACTION) {
+  const actionId = action?.action_id ?? "";
+  const value = action?.value ?? "";
+  const userId = payload.user?.id ?? "";
+  const responseUrl = payload.response_url;
+
+  if (actionId === OUTLOOK_DRAFT_ACTION) {
     // The link already opened in the requester's browser. Leave the DM and button as-is so the
     // requester can open the draft again if needed.
     return new Response(null, { status: 200 });
   }
-  const parsed = parseExpiryAction(action?.value ?? "");
-  const userId = payload.user?.id ?? "";
+  if (actionId === RESET_OTP_ACTION) {
+    after(() => resetOtpFromDm(value, userId, responseUrl));
+    return new Response(null, { status: 200 });
+  }
+  if (actionId === ADMIN_EXTEND_ACTION || actionId === ADMIN_DEPROVISION_ACTION) {
+    await answerFromAdminChannel(actionId, value, userId, responseUrl);
+    return new Response(null, { status: 200 });
+  }
+  if (actionId !== EXPIRY_EXTEND_ACTION && actionId !== EXPIRY_DEPROVISION_ACTION) {
+    return new Response(null, { status: 200 });
+  }
+
+  const parsed = parseExpiryAction(value);
+  const original = payload.message;
   if (!parsed || !SLACK_USER_ID.test(userId)) {
     return new Response(null, { status: 200 });
   }
@@ -87,7 +185,7 @@ async function POSTUnscoped(request: Request): Promise<Response> {
       taskGid: parsed.taskGid,
       userId,
       action: parsed.action,
-      responseUrl: payload.response_url,
+      responseUrl,
       prompt: original?.text && original.blocks ? { text: original.text, blocks: original.blocks } : undefined,
     });
   } catch (error) {
@@ -103,9 +201,9 @@ async function POSTUnscoped(request: Request): Promise<Response> {
   }
   if (queued.ok && original?.text && original.blocks) {
     // Hide the buttons while the answer runs, so a second click cannot start another removal.
-    await replyToResponseUrl(payload.response_url, withoutButtons(original, queued.message), true);
+    await replyToResponseUrl(responseUrl, withoutButtons(original, queued.message), true);
   } else {
-    await replyToResponseUrl(payload.response_url, { text: queued.message }, false);
+    await replyToResponseUrl(responseUrl, { text: queued.message }, false);
   }
   return new Response(null, { status: 200 });
 }

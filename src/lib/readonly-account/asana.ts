@@ -10,6 +10,8 @@ import {
   tenantLink,
   type AsanaDeskConfig,
 } from "@/lib/readonly-account/asana-desk";
+import { postAdminAccountMessageOnce } from "@/lib/readonly-account/admin-channel";
+import type { ResetOtpState } from "@/lib/readonly-account/reset-otp";
 import {
   DEFAULT_ASANA_PROJECT_NAME,
   defaultWebhookStore,
@@ -19,10 +21,12 @@ import {
 import {
   type DmResult,
   type SlackDmOptions,
+  type SlackMessage,
   sendDeclineThreadReply,
   sendTestDriveDm,
   sendTestDriveThreadReply,
   slackUserIdFromNotes,
+  testDriveDmMessage,
 } from "@/lib/readonly-account/slack-dm";
 import { SailPointApiError } from "@/lib/saf-poc/sailpoint";
 import { getSafPocStore, type SafPocStore } from "@/lib/saf-poc/storage";
@@ -72,6 +76,8 @@ export type AccountSlot = {
   username?: string;
   resetCode?: string;
   resetCodeError?: string;
+  // When the current reset code was issued. Reset OTP uses it to tell whether the code has expired.
+  resetIssuedAt?: string;
   // Set once Slack accepts this account's DM. A saved slot with this value is not sent again.
   dmSentAt?: string;
 };
@@ -903,6 +909,7 @@ async function deliverDm(
           account: signInName(slot),
           signInName: signInName(slot),
           identityId: slot.identityId ?? null,
+          ...(slot.resetIssuedAt ? { codeIssuedAt: slot.resetIssuedAt } : {}),
         })),
       });
     } catch (error) {
@@ -915,6 +922,9 @@ async function deliverDm(
         }),
       );
     }
+    // The admin message is posted after the expiry record exists, so its Extend and Deprovision
+    // buttons always find a record. It is posted whether or not the DM arrived.
+    await postAdminMessageSafely(job, notes, expiryStore, options);
   }
   if (delivery.status === "sent") {
     await postThreadReplyOnce(job, notes, options);
@@ -1004,6 +1014,125 @@ async function postThreadReplyOnce(
   job.threadRepliedAt = new Date().toISOString();
   await persistJob(options.store, job);
   logThread("sent");
+}
+
+// Posts the admin channel message for the task. It is best effort: a failure is logged and never
+// changes the DMs or the job result.
+async function postAdminMessageSafely(
+  job: AsanaAccountJob,
+  notes: string,
+  store: SafPocStore,
+  options: AsanaCallOptions,
+) {
+  const emails = customerEmailsFor(notes);
+  try {
+    const outcome = await postAdminAccountMessageOnce(
+      store,
+      {
+        taskGid: job.asanaTaskGid,
+        customerName: customerNameFromNotes(notes),
+        accounts: allSlots(job).map((slot, index) => ({
+          account: signInName(slot),
+          email: emails[index] || undefined,
+        })),
+      },
+      { slack: options.slack },
+    );
+    console.log(
+      JSON.stringify({ timestamp: new Date().toISOString(), taskGid: job.asanaTaskGid, kind: "admin-message", status: outcome }),
+    );
+  } catch (error) {
+    console.error(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        taskGid: job.asanaTaskGid,
+        kind: "admin-message",
+        error: error instanceof Error ? error.message : "unknown_error",
+      }),
+    );
+  }
+}
+
+// Checks SailPoint's auth-user record to see whether the customer has set a password or logged in.
+export async function isAuthUserActivated(
+  identityId: string | null,
+  options: AsanaCallOptions = {},
+): Promise<boolean> {
+  if (!identityId) {
+    return false;
+  }
+  const client = options.client ?? sailPointClientForDesk();
+  const authUser = (await client.request("GET", `/auth-users/v1/${encodeURIComponent(identityId)}`)) as {
+    lastPasswordChangeDate?: unknown;
+    lastLoginTimestamp?: unknown;
+  };
+  return Boolean(
+    (typeof authUser.lastPasswordChangeDate === "string" && authUser.lastPasswordChangeDate) ||
+      (typeof authUser.lastLoginTimestamp === "string" && authUser.lastLoginTimestamp),
+  );
+}
+
+// What Reset OTP needs to decide: when the current code was issued, and whether the customer has
+// already set a password. The password check reads SailPoint's auth-user record for the identity.
+export async function resetOtpStateFor(
+  input: { taskGid: string; index: number },
+  options: AsanaCallOptions = {},
+): Promise<ResetOtpState> {
+  const gid = asanaTaskGid(input.taskGid);
+  const store = options.store ?? defaultJobStore();
+  const saved = (await store.load()).find((item) => item.asanaTaskGid === gid);
+  const slot = saved && !saved.failed ? allSlots(saved)[input.index] : undefined;
+  if (!slot) {
+    throw new Error("No account was found for this task.");
+  }
+  let passwordSetAt: string | null = null;
+  if (slot.identityId) {
+    const client = options.client ?? sailPointClientForDesk();
+    const authUser = (await client.request("GET", `/auth-users/v1/${encodeURIComponent(slot.identityId)}`)) as {
+      lastPasswordChangeDate?: unknown;
+    };
+    passwordSetAt = typeof authUser.lastPasswordChangeDate === "string" && authUser.lastPasswordChangeDate
+      ? authUser.lastPasswordChangeDate
+      : null;
+  }
+  return { codeIssuedAt: slot.resetIssuedAt ?? null, passwordSetAt };
+}
+
+// Issues a new one-time code for one account of a task and returns the DM that shows it. The code
+// is not saved: the job already drops codes once the DM is sent, and the DM is the only copy.
+export async function refreshResetOtpDm(
+  input: { taskGid: string; index: number },
+  options: AsanaCallOptions = {},
+): Promise<{ message: SlackMessage }> {
+  const gid = asanaTaskGid(input.taskGid);
+  return withTaskLock(gid, async () => {
+    const store = options.store ?? defaultJobStore();
+    const desk = options.desk ?? (await loadAsanaDesk());
+    const gap = deskGap(desk);
+    if (gap) {
+      throw new Error(`The back desk is not set up (${gap}).`);
+    }
+    const saved = (await store.load()).find((item) => item.asanaTaskGid === gid);
+    const slot = saved && !saved.failed ? allSlots(saved)[input.index] : undefined;
+    if (!saved || !slot) {
+      throw new Error("No account was found for this task.");
+    }
+    const client = options.client ?? sailPointClientForDesk();
+    const token = asanaAccessToken(options.token, desk);
+    const notes = (await fetchAsanaTask(gid, token, options.fetchImpl ?? fetch, true)).notes ?? "";
+    const code = await issueResetCode(client, slot);
+    // The new issue time is saved, so the next press knows when this code expires. The code itself is not.
+    await persistJob(store, saved);
+    const emails = customerEmailsFor(notes);
+    return {
+      message: testDriveDmMessage({
+        slackUserId: slackUserIdFromNotes(notes),
+        customerName: customerNameFromNotes(notes),
+        tenantLink: tenantLink(desk),
+        account: { account: signInName(slot), code, email: emails[input.index] || undefined },
+      }),
+    };
+  });
 }
 
 // Sends the code again for a task that is already Implemented. Use it only when the
@@ -1337,6 +1466,7 @@ async function issueResetCode(client: SailClient, slot: AccountSlot): Promise<st
     try {
       const code = await passwordResetCode(client, candidate);
       slot.username = candidate;
+      slot.resetIssuedAt = new Date().toISOString();
       return code;
     } catch (error) {
       lastError = error;

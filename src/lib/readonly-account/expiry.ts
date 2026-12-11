@@ -40,6 +40,12 @@ export type ExpiryAccount = {
   signInName: string;
   identityId: string | null;
   expiresAt: string;
+  // When the current one-time code was issued. Used by the OTP follow-up sweep.
+  codeIssuedAt?: string;
+  // Set once the follow-up Reset OTP DM has been sent for the current code cycle.
+  otpPromptedAt?: string;
+  // Set once SailPoint confirms the customer has set a password or logged in.
+  activatedAt?: string;
 };
 
 export type ExpiryRecord = {
@@ -58,6 +64,10 @@ export type ExpiryRecord = {
 export type PendingAnswer = {
   action: ExpiryAction;
   requestedAt: string;
+  // Who answered. A requester answer replies in the DM; an admin answer updates the admin channel message.
+  source?: AnswerSource;
+  // The Slack user who clicked, kept for the audit log.
+  actorId?: string;
   responseUrl?: string;
   prompt?: { text: string; blocks: unknown[] };
   startedAt?: string;
@@ -72,6 +82,9 @@ export type PendingAnswer = {
 };
 
 export type ExpiryAction = "extend" | "deprovision";
+
+// "requester" is the Sales rep who got the DM. "admin" is an allowlisted admin in the admin channel.
+export type AnswerSource = "requester" | "admin";
 
 export function expiryKey(taskGid: string): string {
   return `${EXPIRY_PREFIX}${taskGid}`;
@@ -109,7 +122,7 @@ export async function recordTestDriveAccounts(
     taskGid: string;
     slackUserId: string;
     createdAt: string;
-    accounts: Array<{ account: string; signInName: string; identityId: string | null }>;
+    accounts: Array<{ account: string; signInName: string; identityId: string | null; codeIssuedAt?: string }>;
   },
 ): Promise<void> {
   const key = expiryKey(input.taskGid);
@@ -123,7 +136,13 @@ export async function recordTestDriveAccounts(
     taskGid: input.taskGid,
     slackUserId: input.slackUserId,
     createdAt: input.createdAt,
-    accounts: input.accounts.map((entry) => ({ ...entry, expiresAt })),
+    accounts: input.accounts.map((entry) => ({
+      account: entry.account,
+      signInName: entry.signInName,
+      identityId: entry.identityId,
+      expiresAt,
+      ...(entry.codeIssuedAt ? { codeIssuedAt: entry.codeIssuedAt } : {}),
+    })),
   });
 }
 
@@ -364,12 +383,16 @@ export type AnswerReply = (
 ) => Promise<void>;
 
 // Saves the requester's answer for the scheduled tick to carry out. Only the requester can answer.
+// The caller checks the source first: the requester path compares the clicker with the record's
+// requester, and the admin path only runs after the clicker is on the admin allowlist.
 export async function requestTestDriveAnswer(
   store: SafPocStore,
   input: {
     taskGid: string;
+    // The Slack user who clicked. For a requester answer this must be the record's requester.
     userId: string;
     action: ExpiryAction;
+    source?: AnswerSource;
     responseUrl?: string;
     prompt?: PendingAnswer["prompt"];
   },
@@ -380,7 +403,8 @@ export async function requestTestDriveAnswer(
   if (!record) {
     return { ok: false, message: "This Test Drive request was not found." };
   }
-  if (record.slackUserId !== input.userId) {
+  const source: AnswerSource = input.source ?? "requester";
+  if (source === "requester" && record.slackUserId !== input.userId) {
     return { ok: false, message: "Only the requester can answer this request." };
   }
   if (record.removedAt) {
@@ -394,6 +418,7 @@ export async function requestTestDriveAnswer(
     requestedAt: now.toISOString(),
     attempts: 0,
     // DynamoDB rejects undefined, so optional fields are left out rather than set to undefined.
+    ...(source === "admin" ? { source, actorId: input.userId } : {}),
     ...(input.responseUrl ? { responseUrl: input.responseUrl } : {}),
     ...(input.prompt ? { prompt: input.prompt } : {}),
   };
@@ -413,6 +438,9 @@ export async function finishTestDriveAnswers(
     deprovision: (entry: ExpiryAccount, opts?: { checkOnly?: boolean }) => Promise<DeprovisionOutcome | void>;
     loadTaskContext?: (taskGid: string) => Promise<ExpiryTaskContext | null>;
     reply: AnswerReply;
+    // Shows an admin answer's result on the admin channel message. Admin answers never use the
+    // response_url, because replacing that message would remove the admin details.
+    adminReply?: (taskGid: string, result: ExpiryDecisionResult) => Promise<void>;
     maxPerTick?: number;
   },
 ): Promise<{ checked: number; finished: number; failed: number; pending: number }> {
@@ -501,6 +529,39 @@ export async function finishTestDriveAnswers(
     const { answer: _answer, ...rest } = latest;
     void _answer;
     await store.put<ExpiryRecord>(key, rest);
+
+    console.log(
+      JSON.stringify({
+        timestamp: now.toISOString(),
+        kind: "expiry-answer-done",
+        taskGid: record.taskGid,
+        action: claimed.action,
+        source: claimed.source ?? "requester",
+        actorId: claimed.actorId ?? record.slackUserId,
+        ok: result.ok,
+      }),
+    );
+
+    if (claimed.source === "admin") {
+      try {
+        await options.adminReply?.(record.taskGid, result);
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            timestamp: now.toISOString(),
+            kind: "expiry-admin-reply",
+            taskGid: record.taskGid,
+            error: error instanceof Error ? error.message : "unknown_error",
+          }),
+        );
+      }
+      if (result.ok) {
+        finished += 1;
+      } else {
+        failed += 1;
+      }
+      continue;
+    }
 
     if (result.ok) {
       await options.reply(

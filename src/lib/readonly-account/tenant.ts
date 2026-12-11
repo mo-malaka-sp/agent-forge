@@ -410,7 +410,7 @@ async function chooseAccountSource(client: Client): Promise<{
 // Helpdesk reset codes (digit tokens) are off by default and can only be enabled through the API.
 // Path and values follow the Test Drive onboarding runbook (Step 1). The tenant must match all
 // three values, so a tenant left at SailPoint's 5-minute default is updated, not reported as ok.
-// SailPoint allows a duration up to 4320 minutes.
+// SailPoint's digit token duration is bounded to 1-60 minutes on this tenant (a 4320 request is rejected).
 export const PASSWORD_ORG_CONFIG_PATH = "/v2025/password-org-config";
 export const DIGIT_TOKEN_DURATION_MINUTES = 60;
 export const DIGIT_TOKEN_LENGTH = 6;

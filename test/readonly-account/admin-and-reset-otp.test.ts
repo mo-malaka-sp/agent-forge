@@ -1,0 +1,541 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import {
+  isAdminSlackUser,
+  adminChannelId,
+  adminMessageKey,
+  adminSlackUserIds,
+  postAdminAccountMessageOnce,
+  updateAdminAccountMessage,
+} from "@/lib/readonly-account/admin-channel";
+import {
+  expiryKey,
+  finishTestDriveAnswers,
+  recordTestDriveAccounts,
+  requestTestDriveAnswer,
+  type ExpiryRecord,
+} from "@/lib/readonly-account/expiry";
+import {
+  otpCheckDelayMs,
+  refreshResetOtp,
+  RESET_OTP_LIMIT,
+  RESET_OTP_WINDOW_MS,
+  resetOtpKey,
+  sweepUnactivatedOtpAccounts,
+} from "@/lib/readonly-account/reset-otp";
+import {
+  adminAccountMessage,
+  ADMIN_DEPROVISION_ACTION,
+  ADMIN_EXTEND_ACTION,
+  otpPromptMessage,
+  parseResetOtpValue,
+  RESET_OTP_ACTION,
+  resetOtpValue,
+  testDriveDmMessage,
+  type OtpPromptInput,
+  type SlackMessage,
+} from "@/lib/readonly-account/slack-dm";
+import type { SafPocStore, StoredDocument } from "@/lib/saf-poc/storage";
+
+const CREATED = "2026-12-01T10:00:00.000Z";
+const TASK = "1214567890123456";
+const REQUESTER = "U0AUACHKTDF";
+const ADMIN = "U0ADMIN0001";
+const OTHER = "U0OTHERPERS";
+const CHANNEL = "C0ADMINCHAN";
+const ACCOUNT_ONE = "happy.panda2222@testmail.identitysoon.com";
+const ACCOUNT_TWO = "brave.otter3333@testmail.identitysoon.com";
+
+// A store that fails on undefined values, the way DynamoDB does.
+function memorySafStore(): SafPocStore & { rows: Map<string, unknown> } {
+  const rows = new Map<string, unknown>();
+  const check = (value: unknown) => {
+    if (JSON.stringify(value, (_key, item) => (item === undefined ? "__undefined__" : item)).includes("__undefined__")) {
+      throw new Error("DynamoDB rejects undefined values.");
+    }
+  };
+  return {
+    rows,
+    async get<T>(key: string) {
+      return (rows.get(key) as T | undefined) ?? null;
+    },
+    async put<T>(key: string, value: T) {
+      check(value);
+      rows.set(key, value);
+    },
+    async create<T>(key: string, value: T) {
+      if (rows.has(key)) {
+        return false;
+      }
+      check(value);
+      rows.set(key, value);
+      return true;
+    },
+    async delete(key: string) {
+      rows.delete(key);
+    },
+    async list<T>(prefix: string) {
+      return [...rows.entries()]
+        .filter(([key]) => key.startsWith(prefix))
+        .map(([key, value]) => ({ key, value, updatedAt: CREATED }) as StoredDocument<T>);
+    },
+  };
+}
+
+async function recordTwoAccounts(store: SafPocStore) {
+  await recordTestDriveAccounts(store, {
+    taskGid: TASK,
+    slackUserId: REQUESTER,
+    createdAt: CREATED,
+    accounts: [
+      { account: ACCOUNT_ONE, signInName: ACCOUNT_ONE, identityId: "id-1" },
+      { account: ACCOUNT_TWO, signInName: ACCOUNT_TWO, identityId: "id-2" },
+    ],
+  });
+}
+
+function buttonsOf(message: SlackMessage) {
+  const block = (message.blocks ?? []).find((item) => (item as { type?: string }).type === "actions") as
+    | { elements: Array<Record<string, unknown>> }
+    | undefined;
+  return block?.elements ?? [];
+}
+
+function fakeSlack(replies: Array<Record<string, unknown>>, calls: Array<{ method: string; body: unknown }> = []) {
+  const fetchImpl = (async (url: string | URL | Request, init?: RequestInit) => {
+    const method = String(url).split("/").pop() ?? "";
+    calls.push({ method, body: JSON.parse(String(init?.body ?? "{}")) });
+    const next = replies.shift() ?? { ok: true, ts: "1700000000.000100", channel: { id: CHANNEL } };
+    return new Response(JSON.stringify(next), { status: 200, headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  return { token: "xoxb-test", fetchImpl, sleep: async () => {} };
+}
+
+describe("Reset OTP button and follow-up DM", () => {
+  const input = {
+    slackUserId: REQUESTER,
+    tenantLink: "https://company26548-poc.identitynow-demo.com",
+    customerName: "Acme",
+    account: { account: ACCOUNT_ONE, code: "123456", email: "buyer@acme.example" },
+  };
+
+  it("does not include a Reset OTP button on the initial credentials DM", () => {
+    const buttons = buttonsOf(testDriveDmMessage(input));
+    assert.ok(!buttons.some((button) => button.action_id === RESET_OTP_ACTION));
+    assert.ok(buttons.some((button) => button.action_id === "saf_outlook_draft"), "the draft button stays");
+  });
+
+  it("builds a follow-up DM with customer name, account, email, and Reset OTP button", () => {
+    const message = otpPromptMessage({
+      slackUserId: REQUESTER,
+      taskGid: TASK,
+      index: 1,
+      account: ACCOUNT_TWO,
+      email: "buyer@acme.example",
+      customerName: "Acme",
+    });
+    const buttons = buttonsOf(message);
+    assert.equal(buttons.length, 1);
+    assert.equal(buttons[0]?.action_id, RESET_OTP_ACTION);
+    assert.equal(buttons[0]?.value, `reset_otp:${TASK}:1`);
+    assert.equal((buttons[0]?.text as { text: string }).text, "Reset OTP");
+    const body = JSON.stringify(message.blocks);
+    assert.match(body, /Acme/);
+    assert.match(body, /brave\.otter3333@testmail\.identitysoon\.com/);
+    assert.match(body, /buyer@acme\.example/);
+  });
+
+  it("round-trips the value and rejects anything else", () => {
+    assert.deepEqual(parseResetOtpValue(resetOtpValue(TASK, 2)), { taskGid: TASK, index: 2 });
+    assert.equal(parseResetOtpValue(`reset_otp:${TASK}:3`), null);
+    assert.equal(parseResetOtpValue(`extend:${TASK}`), null);
+    assert.equal(parseResetOtpValue("reset_otp:abc:0"), null);
+  });
+});
+
+describe("Unactivated OTP follow-up sweep", () => {
+  it("defaults to 72 hours and respects READONLY_OTP_CHECK_MINUTES for testing", () => {
+    assert.equal(otpCheckDelayMs({}), 72 * 60 * 60 * 1000);
+    assert.equal(otpCheckDelayMs({ READONLY_OTP_CHECK_MINUTES: "15" }), 15 * 60 * 1000);
+    assert.equal(otpCheckDelayMs({ READONLY_OTP_CHECK_MINUTES: "0" }), 72 * 60 * 60 * 1000);
+  });
+
+  it("sends one follow-up DM per unactivated account after the delay, skips activated accounts, and is idempotent", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const sent: OtpPromptInput[] = [];
+    const sendPrompt = async (input: OtpPromptInput) => {
+      sent.push(input);
+      return { status: "sent" as const, detail: "ok", sentAt: "2026-12-04T11:00:00.000Z" };
+    };
+    const loadTaskContext = async () => ({
+      customerName: "Acme",
+      emails: ["one@acme.example", "two@acme.example"],
+      emailByAccount: {
+        [ACCOUNT_ONE.toLowerCase()]: "one@acme.example",
+        [ACCOUNT_TWO.toLowerCase()]: "two@acme.example",
+      },
+    });
+    const checkActivated = async (account: { identityId: string | null }) => account.identityId === "id-1";
+
+    // Before 72 hours: nothing checked or sent.
+    const early = await sweepUnactivatedOtpAccounts(store, {
+      now: new Date("2026-12-03T10:00:00.000Z"),
+      env: {},
+      checkActivated,
+      loadTaskContext,
+      sendPrompt,
+    });
+    assert.deepEqual(early, { checked: 0, activated: 0, prompted: 0, failed: 0 });
+    assert.equal(sent.length, 0);
+
+    // After 72 hours: id-1 is activated (no DM), id-2 is unactivated (1 DM with customer + email).
+    const due = await sweepUnactivatedOtpAccounts(store, {
+      now: new Date("2026-12-04T10:00:01.000Z"),
+      env: {},
+      checkActivated,
+      loadTaskContext,
+      sendPrompt,
+    });
+    assert.deepEqual(due, { checked: 2, activated: 1, prompted: 1, failed: 0 });
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0]?.account, ACCOUNT_TWO);
+    assert.equal(sent[0]?.email, "two@acme.example");
+    assert.equal(sent[0]?.customerName, "Acme");
+    assert.equal(sent[0]?.index, 1);
+
+    // Second sweep: neither account is checked again.
+    const again = await sweepUnactivatedOtpAccounts(store, {
+      now: new Date("2026-12-05T10:00:01.000Z"),
+      env: {},
+      checkActivated,
+      loadTaskContext,
+      sendPrompt,
+    });
+    assert.deepEqual(again, { checked: 0, activated: 0, prompted: 0, failed: 0 });
+    assert.equal(sent.length, 1);
+
+    // After requester clicks Reset OTP, otpPromptedAt is cleared so the new code cycle can be checked again.
+    const refreshed = await refreshResetOtp(
+      store,
+      { taskGid: TASK, index: 1, userId: REQUESTER },
+      {
+        now: new Date("2026-12-05T12:00:00.000Z"),
+        inspect: async () => ({ codeIssuedAt: CREATED, passwordSetAt: null }),
+        refresh: async () => ({ message: { text: "new code" } }),
+      },
+    );
+    assert.equal(refreshed.ok, true);
+    const saved = await store.get<ExpiryRecord>(expiryKey(TASK));
+    assert.equal(saved?.accounts[1]?.otpPromptedAt, undefined);
+    assert.equal(saved?.accounts[1]?.codeIssuedAt, "2026-12-05T12:00:00.000Z");
+  });
+});
+
+describe("Admin channel message", () => {
+  it("shows name, emails and usernames, with Extend and a confirmed Deprovision", () => {
+    const message = adminAccountMessage({
+      taskGid: TASK,
+      customerName: "Acme <Corp>",
+      accounts: [{ account: ACCOUNT_ONE, email: "one@acme.example" }],
+      active: true,
+    });
+    const text = (message.blocks?.[0] as { text: { text: string } }).text.text;
+    assert.match(text, /Acme &lt;Corp&gt;/);
+    assert.match(text, /one@acme\.example/);
+    assert.match(text, new RegExp(ACCOUNT_ONE.replace(/\./g, "\\.")));
+    const buttons = buttonsOf(message);
+    assert.deepEqual(
+      buttons.map((button) => [button.action_id, button.value]),
+      [
+        [ADMIN_EXTEND_ACTION, `extend:${TASK}`],
+        [ADMIN_DEPROVISION_ACTION, `deprovision:${TASK}`],
+      ],
+    );
+    assert.ok(buttons[1]?.confirm, "Deprovision asks for confirmation");
+  });
+
+  it("has no buttons once the accounts are removed, and shows the last result", () => {
+    const message = adminAccountMessage({
+      taskGid: TASK,
+      accounts: [{ account: ACCOUNT_ONE }],
+      status: "SAF Test Drive accounts have been de-provisioned",
+      active: false,
+    });
+    assert.equal(buttonsOf(message).length, 0);
+    const context = (message.blocks ?? []).find((block) => (block as { type?: string }).type === "context") as
+      | { elements: Array<{ text: string }> }
+      | undefined;
+    assert.equal(context?.elements[0]?.text, "SAF Test Drive accounts have been de-provisioned");
+  });
+});
+
+describe("Admin allowlist and channel config", () => {
+  it("reads only valid Slack user ids from the allowlist", () => {
+    const env = { READONLY_ADMIN_SLACK_USER_IDS: ` ${ADMIN}, not-an-id ,W0ADMINTWO1` } as NodeJS.ProcessEnv;
+    assert.deepEqual(adminSlackUserIds(env), [ADMIN, "W0ADMINTWO1"]);
+    assert.equal(isAdminSlackUser(ADMIN, env), true);
+    assert.equal(isAdminSlackUser(REQUESTER, env), false);
+    assert.equal(isAdminSlackUser("", env), false);
+  });
+
+  it("accepts only a channel id", () => {
+    assert.equal(adminChannelId({ READONLY_ADMIN_SLACK_CHANNEL_ID: CHANNEL } as NodeJS.ProcessEnv), CHANNEL);
+    assert.equal(adminChannelId({ READONLY_ADMIN_SLACK_CHANNEL_ID: "#admins" } as NodeJS.ProcessEnv), "");
+    assert.equal(adminChannelId({} as NodeJS.ProcessEnv), "");
+  });
+});
+
+describe("Posting the admin message", () => {
+  const accounts = [{ account: ACCOUNT_ONE, email: "one@acme.example" }];
+  const env = { READONLY_ADMIN_SLACK_CHANNEL_ID: CHANNEL } as NodeJS.ProcessEnv;
+
+  it("posts once per task and records the message timestamp", async () => {
+    const store = memorySafStore();
+    const calls: Array<{ method: string; body: unknown }> = [];
+    const slack = fakeSlack([], calls);
+    const first = await postAdminAccountMessageOnce(store, { taskGid: TASK, accounts }, { env, slack });
+    const second = await postAdminAccountMessageOnce(store, { taskGid: TASK, accounts }, { env, slack });
+    assert.equal(first, "posted");
+    assert.equal(second, "already_posted");
+    assert.deepEqual(calls.map((call) => call.method), ["chat.postMessage"]);
+    assert.deepEqual(store.rows.get(adminMessageKey(TASK)), { channel: CHANNEL, ts: "1700000000.000100" });
+  });
+
+  it("does nothing when no admin channel is configured", async () => {
+    const store = memorySafStore();
+    const outcome = await postAdminAccountMessageOnce(store, { taskGid: TASK, accounts }, { env: {} as NodeJS.ProcessEnv });
+    assert.equal(outcome, "not_configured");
+    assert.equal(store.rows.size, 0);
+  });
+
+  it("releases the claim when Slack refuses, so the next delivery can post", async () => {
+    const store = memorySafStore();
+    const slack = fakeSlack([{ ok: false, error: "channel_not_found" }]);
+    const failed = await postAdminAccountMessageOnce(store, { taskGid: TASK, accounts }, { env, slack });
+    assert.equal(failed, "failed");
+    assert.equal(store.rows.has(adminMessageKey(TASK)), false);
+    const retried = await postAdminAccountMessageOnce(store, { taskGid: TASK, accounts }, { env, slack });
+    assert.equal(retried, "posted");
+  });
+
+  it("updates the message in place with the result and no buttons once removed", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    await postAdminAccountMessageOnce(store, { taskGid: TASK, accounts }, { env, slack: fakeSlack([]) });
+    const calls: Array<{ method: string; body: unknown }> = [];
+    await updateAdminAccountMessage(
+      store,
+      TASK,
+      { context: { customerName: "Acme", emailByAccount: {} }, status: "Extended for 10 business days." },
+      { slack: fakeSlack([], calls) },
+    );
+    assert.equal(calls[0]?.method, "chat.update");
+    assert.equal(buttonsOf({ text: "", blocks: (calls[0]?.body as { blocks: unknown[] }).blocks as unknown[] }).length, 2);
+
+    const removed = store.rows.get(expiryKey(TASK)) as ExpiryRecord;
+    store.rows.set(expiryKey(TASK), { ...removed, removedAt: CREATED });
+    const after: Array<{ method: string; body: unknown }> = [];
+    await updateAdminAccountMessage(store, TASK, { context: null, status: "removed" }, { slack: fakeSlack([], after) });
+    assert.equal(buttonsOf({ text: "", blocks: (after[0]?.body as { blocks: unknown[] }).blocks as unknown[] }).length, 0);
+  });
+});
+
+describe("Refreshing the one-time code", () => {
+  const idle = { inspect: async () => ({ codeIssuedAt: null, passwordSetAt: null }) };
+  const refresh = async () => ({
+    message: testDriveDmMessage({
+      slackUserId: REQUESTER,
+      tenantLink: "https://example.test",
+      account: { account: ACCOUNT_ONE, code: "654321" },
+      resetOtp: { taskGid: TASK, index: 0 },
+    }),
+  });
+
+  it("issues a new code only for the requester", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const other = await refreshResetOtp(store, { taskGid: TASK, index: 0, userId: OTHER }, { ...idle, refresh });
+    assert.equal(other.ok, false);
+    const mine = await refreshResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER }, { ...idle, refresh });
+    assert.equal(mine.ok, true);
+  });
+
+  it("refuses an account that is not on the request and a request already removed", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const missing = await refreshResetOtp(store, { taskGid: TASK, index: 2, userId: REQUESTER }, { ...idle, refresh });
+    assert.equal(missing.ok, false);
+    const record = store.rows.get(expiryKey(TASK)) as ExpiryRecord;
+    store.rows.set(expiryKey(TASK), { ...record, removedAt: CREATED });
+    const removed = await refreshResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER }, { ...idle, refresh });
+    assert.equal(removed.ok, false);
+  });
+
+  it("caps the number of resets per hour and never calls SailPoint past the cap", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    let calls = 0;
+    const counting = async () => {
+      calls += 1;
+      return refresh();
+    };
+    const now = new Date(CREATED);
+    for (let attempt = 0; attempt < RESET_OTP_LIMIT; attempt += 1) {
+      assert.equal((await refreshResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER }, { now, ...idle, refresh: counting })).ok, true);
+    }
+    const blocked = await refreshResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER }, { now, ...idle, refresh: counting });
+    assert.equal(blocked.ok, false);
+    assert.equal(calls, RESET_OTP_LIMIT);
+
+    const later = new Date(now.getTime() + RESET_OTP_WINDOW_MS + 1);
+    assert.equal((await refreshResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER }, { now: later, ...idle, refresh: counting })).ok, true);
+    assert.ok(store.rows.has(resetOtpKey(TASK)));
+  });
+
+  it("reports a SailPoint failure without showing its text", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const outcome = await refreshResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER }, {
+      ...idle,
+      refresh: async () => {
+        throw new Error("secret tenant detail");
+      },
+    });
+    assert.equal(outcome.ok, false);
+    assert.doesNotMatch(outcome.ok ? "" : outcome.message, /secret tenant detail/);
+  });
+
+  const ISSUED = "2026-12-11T10:00:00.000Z";
+  const inspectWith = (state: { codeIssuedAt: string | null; passwordSetAt: string | null }) => ({
+    inspect: async () => state,
+  });
+
+  it("tells the requester the code is still valid until it expires, and issues nothing", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    let issued = 0;
+    const outcome = await refreshResetOtp(
+      store,
+      { taskGid: TASK, index: 0, userId: REQUESTER },
+      {
+        now: new Date("2026-12-11T10:30:00.000Z"),
+        ...inspectWith({ codeIssuedAt: ISSUED, passwordSetAt: null }),
+        refresh: async () => {
+          issued += 1;
+          return refresh();
+        },
+      },
+    );
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.ok ? "" : outcome.message, /still valid until 11:00 UTC/);
+    assert.equal(issued, 0);
+    assert.equal(store.rows.has(resetOtpKey(TASK)), false, "a refused press does not use the cap");
+  });
+
+  it("issues a new code once the current one has expired", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    let issued = 0;
+    const outcome = await refreshResetOtp(
+      store,
+      { taskGid: TASK, index: 0, userId: REQUESTER },
+      {
+        now: new Date("2026-12-11T11:00:01.000Z"),
+        ...inspectWith({ codeIssuedAt: ISSUED, passwordSetAt: null }),
+        refresh: async () => {
+          issued += 1;
+          return refresh();
+        },
+      },
+    );
+    assert.equal(outcome.ok, true);
+    assert.equal(issued, 1);
+  });
+
+  it("refuses when the customer has already set a password, even after expiry", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    let issued = 0;
+    const outcome = await refreshResetOtp(
+      store,
+      { taskGid: TASK, index: 0, userId: REQUESTER },
+      {
+        now: new Date("2026-12-12T10:00:00.000Z"),
+        ...inspectWith({ codeIssuedAt: ISSUED, passwordSetAt: "2026-12-11T10:20:00.000Z" }),
+        refresh: async () => {
+          issued += 1;
+          return refresh();
+        },
+      },
+    );
+    assert.equal(outcome.ok, false);
+    assert.match(outcome.ok ? "" : outcome.message, /already set a password/);
+    assert.equal(issued, 0);
+  });
+
+  it("reports a failed SailPoint check without issuing a code", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    let issued = 0;
+    const outcome = await refreshResetOtp(
+      store,
+      { taskGid: TASK, index: 0, userId: REQUESTER },
+      {
+        inspect: async () => {
+          throw new Error("secret check detail");
+        },
+        refresh: async () => {
+          issued += 1;
+          return refresh();
+        },
+      },
+    );
+    assert.equal(outcome.ok, false);
+    assert.doesNotMatch(outcome.ok ? "" : outcome.message, /secret check detail/);
+    assert.equal(issued, 0);
+  });
+});
+
+describe("Admin answers", () => {
+  it("accepts an answer from an admin, and records who asked", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const result = await requestTestDriveAnswer(store, { taskGid: TASK, userId: ADMIN, action: "extend", source: "admin" });
+    assert.equal(result.ok, true);
+    const answer = (store.rows.get(expiryKey(TASK)) as ExpiryRecord).answer;
+    assert.equal(answer?.source, "admin");
+    assert.equal(answer?.actorId, ADMIN);
+  });
+
+  it("still refuses a requester-path answer from anyone but the requester", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const result = await requestTestDriveAnswer(store, { taskGid: TASK, userId: ADMIN, action: "extend" });
+    assert.equal(result.ok, false);
+    assert.match(result.message, /Only the requester/);
+  });
+
+  it("shows an admin's result on the admin message and not in the requester's response_url", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    await requestTestDriveAnswer(store, { taskGid: TASK, userId: ADMIN, action: "extend", source: "admin" });
+    const replies: string[] = [];
+    const adminResults: string[] = [];
+    const summary = await finishTestDriveAnswers(store, {
+      now: new Date("2026-12-15T11:00:00.000Z"),
+      deprovision: async () => undefined,
+      reply: async (_url, message) => {
+        replies.push(message.text);
+      },
+      adminReply: async (_taskGid, result) => {
+        adminResults.push(result.message);
+      },
+    });
+    assert.deepEqual(summary, { checked: 1, finished: 1, failed: 0, pending: 0 });
+    assert.deepEqual(replies, []);
+    assert.equal(adminResults.length, 1);
+    assert.match(adminResults[0] ?? "", /Extended for/);
+  });
+});
