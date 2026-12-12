@@ -1,14 +1,11 @@
-import { after } from "next/server";
-
-import { withFeatureTenant } from "@/lib/isc/feature-tenant";
 import { isAdminSlackUser } from "@/lib/readonly-account/admin-channel";
-import { refreshResetOtpDm, resetOtpStateFor } from "@/lib/readonly-account/asana";
+import { withFeatureTenant } from "@/lib/isc/feature-tenant";
 import {
   parseExpiryAction,
   requestTestDriveAnswer,
   type ExpiryDecisionResult,
 } from "@/lib/readonly-account/expiry";
-import { refreshResetOtp } from "@/lib/readonly-account/reset-otp";
+import { requestResetOtp } from "@/lib/readonly-account/reset-otp";
 import { verifySlackSignature } from "@/lib/readonly-account/slack-signature";
 import {
   ADMIN_DEPROVISION_ACTION,
@@ -62,26 +59,6 @@ function withoutButtons(message: SlackMessage, note: string) {
       { type: "context", elements: [{ type: "mrkdwn", text: note }] },
     ],
   };
-}
-
-// The requester's Reset OTP click. The DM is rewritten after the response is sent, because issuing a
-// code calls SailPoint and Asana, which can take longer than Slack waits for an acknowledgment.
-async function resetOtpFromDm(value: string, userId: string, responseUrl: string | undefined) {
-  const parsed = parseResetOtpValue(value);
-  if (!parsed || !SLACK_USER_ID.test(userId)) {
-    return;
-  }
-  const outcome = await refreshResetOtp(
-    getSafPocStore(),
-    { taskGid: parsed.taskGid, index: parsed.index, userId },
-    { inspect: (input) => resetOtpStateFor(input), refresh: (input) => refreshResetOtpDm(input) },
-  );
-  if (outcome.ok) {
-    // Replaces the DM, so the old code cannot be copied from it again.
-    await replyToResponseUrl(responseUrl, outcome.message, true);
-  } else {
-    await replyToResponseUrl(responseUrl, { text: outcome.message }, false);
-  }
 }
 
 // An admin's Extend or Deprovision click from the admin channel. Only the allowlist may press these.
@@ -161,12 +138,27 @@ async function POSTUnscoped(request: Request): Promise<Response> {
     return new Response(null, { status: 200 });
   }
   if (actionId === RESET_OTP_ACTION) {
+    const parsedReset = parseResetOtpValue(value);
+    if (!parsedReset || !SLACK_USER_ID.test(userId)) {
+      return new Response(null, { status: 200 });
+    }
+    // The click only records the request. The scheduled tick issues the code and replies.
+    const requested = await requestResetOtp(getSafPocStore(), { taskGid: parsedReset.taskGid, index: parsedReset.index, userId }, {
+      responseUrl,
+    });
+    if (!requested.ok) {
+      await replyToResponseUrl(responseUrl, { text: requested.message }, false);
+      return new Response(null, { status: 200 });
+    }
+    // Buttons go now, so the one-time click cannot be repeated while the code is issued.
     const original = payload.message;
     if (original?.text && original.blocks) {
-      // Remove the buttons immediately so Reset OTP can only be clicked once.
-      await replyToResponseUrl(responseUrl, withoutButtons(original, "Issuing a new one-time code…"), true);
+      await replyToResponseUrl(
+        responseUrl,
+        withoutButtons(original, "Issuing a new one-time code. This can take up to a minute."),
+        true,
+      );
     }
-    after(() => resetOtpFromDm(value, userId, responseUrl));
     return new Response(null, { status: 200 });
   }
   if (actionId === ADMIN_EXTEND_ACTION || actionId === ADMIN_DEPROVISION_ACTION) {

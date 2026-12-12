@@ -48,6 +48,11 @@ export type ExpiryAccount = {
   activatedAt?: string;
   // Set if this individual account was deprovisioned from a follow-up DM.
   removedAt?: string;
+  // A Reset OTP click waiting for the scheduled tick to issue the code. The click only records the
+  // request; the tick does the SailPoint work. resetStartedAt claims the request while it runs.
+  resetRequestedAt?: string;
+  resetStartedAt?: string;
+  resetResponseUrl?: string;
 };
 
 export type ExpiryRecord = {

@@ -9,6 +9,7 @@ import {
   type ExpiryTaskContext,
 } from "@/lib/readonly-account/expiry";
 import {
+  otpPromptMessage,
   sendOtpPromptDm,
   type DmResult,
   type OtpPromptInput,
@@ -272,3 +273,199 @@ export async function sweepUnactivatedOtpAccounts(
 
   return summary;
 }
+
+// A click on Reset OTP only records the request, so the Slack acknowledgment stays fast. The scheduled
+// tick (processResetRequests) does the SailPoint work and replies. Running that work inside the click
+// was not reliable: the background task could be cut off after the response, leaving the DM stuck.
+export const RESET_OTP_CLAIM_MS = 3 * 60 * 1000;
+export const RESET_OTP_TIMEOUT_MS = 20 * 1000;
+const RESET_OTP_MAX_PER_RUN = 3;
+
+export type ResetRequestResult = { ok: true } | { ok: false; message: string };
+
+export async function requestResetOtp(
+  store: SafPocStore,
+  input: ResetOtpInput,
+  options: { now?: Date; responseUrl?: string } = {},
+): Promise<ResetRequestResult> {
+  const now = options.now ?? new Date();
+  const record = await store.get<ExpiryRecord>(expiryKey(input.taskGid));
+  if (!record) {
+    return { ok: false, message: "This Test Drive request was not found." };
+  }
+  if (record.slackUserId !== input.userId) {
+    return { ok: false, message: "Only the requester can reset this code." };
+  }
+  if (record.removedAt) {
+    return { ok: false, message: "These Test Drive accounts were already removed." };
+  }
+  const entry = record.accounts[input.index];
+  if (!entry) {
+    return { ok: false, message: "This account was not found on the request." };
+  }
+  if (entry.removedAt) {
+    return { ok: false, message: "This Test Drive account was already removed." };
+  }
+  if (!entry.otpPromptedAt) {
+    return { ok: false, message: "Reset OTP was already used for this follow-up." };
+  }
+  if (entry.resetRequestedAt) {
+    return { ok: false, message: "A new code is already being issued for this account." };
+  }
+  await updateAccount(store, input.taskGid, input.index, (current) => ({
+    ...current,
+    resetRequestedAt: now.toISOString(),
+    ...(options.responseUrl ? { resetResponseUrl: options.responseUrl } : {}),
+  }));
+  return { ok: true };
+}
+
+export type ResetDelivery = (input: {
+  slackUserId: string;
+  requestedAt: string;
+  responseUrl?: string;
+  message: SlackMessage;
+}) => Promise<void>;
+
+export type ResetProcessOptions = {
+  now?: Date;
+  timeoutMs?: number;
+  maxPerRun?: number;
+  inspect: ResetOtpInspect;
+  refresh: ResetOtpRefresh;
+  loadTaskContext?: (taskGid: string) => Promise<ExpiryTaskContext | null>;
+  deliver: ResetDelivery;
+};
+
+export type ResetProcessSummary = { checked: number; issued: number; failed: number };
+
+async function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("timed_out")), ms);
+  });
+  try {
+    return await Promise.race([work, limit]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Marks one pending request as running. Returns the record when this run owns the request.
+async function claimResetRequest(
+  store: SafPocStore,
+  taskGid: string,
+  index: number,
+  now: Date,
+): Promise<ExpiryRecord | null> {
+  const key = expiryKey(taskGid);
+  const current = await store.get<ExpiryRecord>(key);
+  const entry = current?.accounts[index];
+  if (!current || !entry?.resetRequestedAt) {
+    return null;
+  }
+  if (entry.resetStartedAt && now.getTime() - Date.parse(entry.resetStartedAt) < RESET_OTP_CLAIM_MS) {
+    return null;
+  }
+  await store.put<ExpiryRecord>(key, {
+    ...current,
+    accounts: current.accounts.map((item, idx) =>
+      idx === index ? { ...item, resetStartedAt: now.toISOString() } : item,
+    ),
+  });
+  return current;
+}
+
+// Runs pending Reset OTP requests. On success the requester gets the new code, replacing the follow-up.
+// On failure the follow-up comes back with the Reset OTP button and the reason, so the requester can try
+// again. The one-click rule applies only to a code that was actually issued.
+export async function processResetRequests(
+  store: SafPocStore,
+  options: ResetProcessOptions,
+): Promise<ResetProcessSummary> {
+  const now = options.now ?? new Date();
+  const timeoutMs = options.timeoutMs ?? RESET_OTP_TIMEOUT_MS;
+  const maxPerRun = options.maxPerRun ?? RESET_OTP_MAX_PER_RUN;
+  const rows = await store.list<ExpiryRecord>(EXPIRY_PREFIX);
+  const summary: ResetProcessSummary = { checked: 0, issued: 0, failed: 0 };
+
+  for (const row of rows) {
+    const taskGid = row.value.taskGid;
+    for (let index = 0; index < row.value.accounts.length; index += 1) {
+      if (summary.checked >= maxPerRun) {
+        return summary;
+      }
+      if (!row.value.accounts[index]?.resetRequestedAt) {
+        continue;
+      }
+      const current = await claimResetRequest(store, taskGid, index, now);
+      if (!current) {
+        continue;
+      }
+      const pending = current.accounts[index]!;
+      const requestedAt = pending.resetRequestedAt!;
+      const slackUserId = current.slackUserId;
+      summary.checked += 1;
+
+      let outcome: ResetOtpResult;
+      try {
+        outcome = await withTimeout(
+          refreshResetOtp(store, { taskGid, index, userId: slackUserId }, {
+            now,
+            inspect: options.inspect,
+            refresh: options.refresh,
+          }),
+          timeoutMs,
+        );
+      } catch (error) {
+        console.error(
+          JSON.stringify({
+            timestamp: now.toISOString(),
+            kind: "reset-otp-tick",
+            taskGid,
+            error: error instanceof Error ? error.message : "unknown_error",
+          }),
+        );
+        outcome = { ok: false, message: "SailPoint did not answer in time. Try again in a few minutes." };
+      }
+
+      // Clear the request fields. A successful issue has already cleared otpPromptedAt (see refreshResetOtp).
+      await updateAccount(store, taskGid, index, (entry) => {
+        const { resetRequestedAt: _requested, resetStartedAt: _started, resetResponseUrl: _url, ...rest } = entry;
+        void _requested;
+        void _started;
+        void _url;
+        return rest;
+      });
+
+      const responseUrl = pending.resetResponseUrl;
+      if (outcome.ok) {
+        summary.issued += 1;
+        await options.deliver({ slackUserId, requestedAt, responseUrl, message: outcome.message });
+        continue;
+      }
+
+      summary.failed += 1;
+      const latest = (await store.get<ExpiryRecord>(expiryKey(taskGid)))?.accounts[index];
+      const context = options.loadTaskContext ? await options.loadTaskContext(taskGid).catch(() => null) : null;
+      const email = context?.emailByAccount?.[pending.account.toLowerCase()] || undefined;
+      const restored = otpPromptMessage({
+        slackUserId,
+        taskGid,
+        index,
+        account: pending.account,
+        email,
+        customerName: context?.customerName,
+        note: outcome.message,
+      });
+      // Removed accounts get the reason only, with no button to press again.
+      const message: SlackMessage = latest?.removedAt
+        ? { text: outcome.message }
+        : restored;
+      await options.deliver({ slackUserId, requestedAt, responseUrl, message });
+    }
+  }
+
+  return summary;
+}
+

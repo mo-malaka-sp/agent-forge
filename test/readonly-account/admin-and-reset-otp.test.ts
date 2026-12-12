@@ -19,7 +19,9 @@ import {
 } from "@/lib/readonly-account/expiry";
 import {
   otpCheckDelayMs,
+  processResetRequests,
   refreshResetOtp,
+  requestResetOtp,
   RESET_OTP_LIMIT,
   RESET_OTP_WINDOW_MS,
   resetOtpKey,
@@ -637,5 +639,134 @@ describe("Admin answers", () => {
     assert.deepEqual(replies, []);
     assert.equal(adminResults.length, 1);
     assert.match(adminResults[0] ?? "", /Extended for/);
+  });
+});
+
+describe("Reset OTP click and tick", () => {
+  const idle = { inspect: async () => ({ codeIssuedAt: null, passwordSetAt: null }) };
+  const newCode = async () => ({
+    message: testDriveDmMessage({
+      slackUserId: REQUESTER,
+      tenantLink: "https://example.test",
+      account: { account: ACCOUNT_ONE, code: "654321" },
+    }),
+  });
+
+  async function promptedAccounts(store: SafPocStore) {
+    await recordTwoAccounts(store);
+    const saved = (await store.get<ExpiryRecord>(expiryKey(TASK)))!;
+    await store.put<ExpiryRecord>(expiryKey(TASK), {
+      ...saved,
+      accounts: saved.accounts.map((a) => ({ ...a, otpPromptedAt: CREATED })),
+    });
+  }
+
+  it("a click records a request once, and refuses a second click while it is pending", async () => {
+    const store = memorySafStore();
+    await promptedAccounts(store);
+    const first = await requestResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER }, { responseUrl: "https://hooks.slack.com/x" });
+    assert.equal(first.ok, true);
+    const second = await requestResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER });
+    assert.equal(second.ok, false);
+    assert.match(second.ok ? "" : second.message, /already being issued/);
+  });
+
+  it("a click is refused when no follow-up was sent or the requester is not the owner", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const notSent = await requestResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER });
+    assert.equal(notSent.ok, false);
+    await promptedAccounts(store);
+    const other = await requestResetOtp(store, { taskGid: TASK, index: 0, userId: OTHER });
+    assert.equal(other.ok, false);
+  });
+
+  it("the tick issues the code and delivers it, then clears the request and the used marker", async () => {
+    const store = memorySafStore();
+    await promptedAccounts(store);
+    await requestResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER }, { responseUrl: "https://hooks.slack.com/x" });
+    const delivered: Array<{ message: SlackMessage; responseUrl?: string }> = [];
+    const summary = await processResetRequests(store, {
+      now: new Date(CREATED),
+      ...idle,
+      refresh: newCode,
+      deliver: async (input) => {
+        delivered.push({ message: input.message, responseUrl: input.responseUrl });
+      },
+    });
+    assert.deepEqual(summary, { checked: 1, issued: 1, failed: 0 });
+    assert.equal(delivered.length, 1);
+    assert.equal(delivered[0]?.responseUrl, "https://hooks.slack.com/x");
+    const saved = await store.get<ExpiryRecord>(expiryKey(TASK));
+    assert.equal(saved?.accounts[0]?.resetRequestedAt, undefined);
+    assert.equal(saved?.accounts[0]?.resetStartedAt, undefined);
+    assert.equal(saved?.accounts[0]?.otpPromptedAt, undefined, "a new code re-arms the follow-up check");
+  });
+
+  it("a failed issue puts the follow-up back with the reason and the Reset OTP button, so it can be retried", async () => {
+    const store = memorySafStore();
+    await promptedAccounts(store);
+    await requestResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER });
+    const delivered: SlackMessage[] = [];
+    const summary = await processResetRequests(store, {
+      now: new Date(CREATED),
+      ...idle,
+      refresh: async () => {
+        throw new Error("secret tenant detail");
+      },
+      deliver: async (input) => {
+        delivered.push(input.message);
+      },
+    });
+    assert.deepEqual(summary, { checked: 1, issued: 0, failed: 1 });
+    const body = JSON.stringify(delivered[0]);
+    assert.match(body, /did not issue a new code/);
+    assert.doesNotMatch(body, /secret tenant detail/);
+    assert.equal(buttonsOf(delivered[0]!).some((button) => button.action_id === RESET_OTP_ACTION), true);
+    const saved = await store.get<ExpiryRecord>(expiryKey(TASK));
+    assert.equal(saved?.accounts[0]?.resetRequestedAt, undefined, "the request is cleared");
+    assert.equal(saved?.accounts[0]?.otpPromptedAt, CREATED, "the button stays usable after a failure");
+
+    // Retry works: a fresh click is accepted.
+    const retry = await requestResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER });
+    assert.equal(retry.ok, true);
+  });
+
+  it("treats a SailPoint call that never finishes as a failure, so the tick is not stuck", async () => {
+    const store = memorySafStore();
+    await promptedAccounts(store);
+    await requestResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER });
+    const delivered: SlackMessage[] = [];
+    const summary = await processResetRequests(store, {
+      now: new Date(CREATED),
+      timeoutMs: 20,
+      ...idle,
+      refresh: () => new Promise<never>(() => {}),
+      deliver: async (input) => {
+        delivered.push(input.message);
+      },
+    });
+    assert.deepEqual(summary, { checked: 1, issued: 0, failed: 1 });
+    assert.match(JSON.stringify(delivered[0]), /did not answer in time/);
+  });
+
+  it("does not process a request that is already running on another tick", async () => {
+    const store = memorySafStore();
+    await promptedAccounts(store);
+    await requestResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER });
+    const saved = (await store.get<ExpiryRecord>(expiryKey(TASK)))!;
+    await store.put<ExpiryRecord>(expiryKey(TASK), {
+      ...saved,
+      accounts: saved.accounts.map((a, i) => (i === 0 ? { ...a, resetStartedAt: CREATED } : a)),
+    });
+    const summary = await processResetRequests(store, {
+      now: new Date(CREATED),
+      ...idle,
+      refresh: newCode,
+      deliver: async () => {
+        throw new Error("should not deliver");
+      },
+    });
+    assert.deepEqual(summary, { checked: 0, issued: 0, failed: 0 });
   });
 });

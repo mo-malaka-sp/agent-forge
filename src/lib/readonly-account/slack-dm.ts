@@ -329,6 +329,8 @@ export type OtpPromptInput = {
   account: string;
   email?: string;
   customerName?: string;
+  // Shown above the buttons, for example why the last code could not be issued.
+  note?: string;
 };
 
 export function otpPromptMessage(input: OtpPromptInput): SlackMessage {
@@ -338,6 +340,7 @@ export function otpPromptMessage(input: OtpPromptInput): SlackMessage {
     ? `- \`${input.account}\` (${escapeSlack(input.email)})`
     : `- \`${input.account}\``;
   const text = `SAF Test Drive follow-up${name ? ` for ${name}` : ""}: ${input.account} has not logged in yet. Use Reset OTP to issue a new one-time code.`;
+  const note = (input.note ?? "").trim();
   return {
     text,
     blocks: [
@@ -352,6 +355,9 @@ export function otpPromptMessage(input: OtpPromptInput): SlackMessage {
           ].join("\n"),
         },
       },
+      ...(note
+        ? [{ type: "context", elements: [{ type: "mrkdwn", text: escapeSlack(note) }] }]
+        : []),
       {
         type: "actions",
         elements: [
@@ -382,6 +388,15 @@ export function otpPromptMessage(input: OtpPromptInput): SlackMessage {
       },
     ],
   };
+}
+
+// Sends one message to a requester's DM. Used when the scheduled tick has a result to show.
+export async function sendRequesterMessage(
+  slackUserId: string,
+  message: SlackMessage,
+  options: SlackDmOptions = {},
+): Promise<DmResult> {
+  return deliverDm(slackUserId, () => [message], options);
 }
 
 export async function sendOtpPromptDm(
