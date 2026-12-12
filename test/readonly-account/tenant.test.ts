@@ -85,7 +85,7 @@ const TESTDRIVE_SCHEMA = {
   attributes: ["givenName", "familyName", "e-mail", "type", "status"].map((name) => ({ name })),
 };
 const BASE_ROUTES: Record<string, Route> = {
-  "GET /v2025/password-org-config": () => ({ digitTokenEnabled: true, digitTokenLength: 6, digitTokenDurationMinutes: 60 }),
+  "GET /v2025/password-org-config": () => ({ digitTokenEnabled: true, digitTokenLength: 6, digitTokenDurationMinutes: 4320 }),
   'GET /sources/v1?filters=name eq "TestDriveUsers"': () => [SOURCE],
   'GET /sources/v1?filters=name eq "IdentityNow"': () => [{ id: "src-idn", name: "IdentityNow" }],
   "GET /identity-profiles/v1": () => [
@@ -270,7 +270,7 @@ describe("read-only tenant setup", () => {
       "GET /identity-profiles/v1/profile-1/lifecycle-states": () => [
         { id: "state-active", technicalName: "active", enabled: true },
       ],
-      "GET /v2025/password-org-config": () => ({ digitTokenEnabled: enabled, digitTokenLength: 6, digitTokenDurationMinutes: 60 }),
+      "GET /v2025/password-org-config": () => ({ digitTokenEnabled: enabled, digitTokenLength: 6, digitTokenDurationMinutes: 4320 }),
       "PUT /v2025/password-org-config": () => {
         enabled = true;
         return { digitTokenEnabled: true };
@@ -281,7 +281,7 @@ describe("read-only tenant setup", () => {
     const step = result.steps.find((item) => item.label === "Digit-token reset");
     assert.equal(step?.status, "updated");
     const put = calls.find((call) => call.method === "PUT" && call.path === "/v2025/password-org-config");
-    assert.deepEqual(put?.body, { digitTokenEnabled: true, digitTokenDurationMinutes: 60, digitTokenLength: 6 });
+    assert.deepEqual(put?.body, { digitTokenEnabled: true, digitTokenDurationMinutes: 4320, digitTokenLength: 6 });
   });
 
   it("updates a tenant that is on but still at the 5-minute default", async () => {
@@ -293,7 +293,7 @@ describe("read-only tenant setup", () => {
       ],
       "GET /v2025/password-org-config": () => ({ digitTokenEnabled: true, digitTokenLength: 6, digitTokenDurationMinutes: minutes }),
       "PUT /v2025/password-org-config": () => {
-        minutes = 60;
+        minutes = 4320;
         return { digitTokenEnabled: true };
       },
     });
@@ -301,7 +301,7 @@ describe("read-only tenant setup", () => {
     assert.equal(result.ok, true);
     const step = result.steps.find((item) => item.label === "Digit-token reset");
     assert.equal(step?.status, "updated");
-    assert.match(step?.detail ?? "", /Was 6-digit codes, valid 5 min\. Now 6-digit codes, valid 60 min\./);
+    assert.match(step?.detail ?? "", /Was 6-digit codes, valid 5 min\. Now 6-digit codes, valid 4320 min\./);
     assert.ok(calls.some((call) => call.method === "PUT" && call.path === "/v2025/password-org-config"));
   });
 

@@ -53,7 +53,7 @@ export function resetOtpKey(taskGid: string): string {
   return `${RESET_OTP_PREFIX}${taskGid}`;
 }
 
-// The time the current code stops working. In test mode (READONLY_OTP_CHECK_MINUTES < 60),
+// The time the current code stops working. In test mode (READONLY_OTP_CHECK_MINUTES shorter than the code),
 // uses the shorter test delay so clicking Reset OTP on a test follow-up DM is not blocked.
 export function codeValidUntil(codeIssuedAt: string, env: NodeJS.ProcessEnv = process.env): number {
   const durationMs = Math.min(DIGIT_TOKEN_DURATION_MINUTES * 60 * 1000, otpCheckDelayMs(env));

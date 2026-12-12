@@ -512,7 +512,7 @@ describe("Refreshing the one-time code", () => {
       store,
       { taskGid: TASK, index: 0, userId: REQUESTER },
       {
-        now: new Date("2026-12-11T10:30:00.000Z"),
+        now: new Date("2026-12-12T10:30:00.000Z"),
         ...inspectWith({ codeIssuedAt: ISSUED, passwordSetAt: null }),
         refresh: async () => {
           issued += 1;
@@ -521,7 +521,7 @@ describe("Refreshing the one-time code", () => {
       },
     );
     assert.equal(outcome.ok, false);
-    assert.match(outcome.ok ? "" : outcome.message, /still valid until 11:00 UTC/);
+    assert.match(outcome.ok ? "" : outcome.message, /still valid until 10:00 UTC/);
     assert.equal(issued, 0);
     assert.equal(store.rows.has(resetOtpKey(TASK)), false, "a refused press does not use the cap");
   });
@@ -534,7 +534,7 @@ describe("Refreshing the one-time code", () => {
       store,
       { taskGid: TASK, index: 0, userId: REQUESTER },
       {
-        now: new Date("2026-12-11T11:00:01.000Z"),
+        now: new Date("2026-12-14T10:00:01.000Z"),
         ...inspectWith({ codeIssuedAt: ISSUED, passwordSetAt: null }),
         refresh: async () => {
           issued += 1;
