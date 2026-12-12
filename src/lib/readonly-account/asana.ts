@@ -1070,6 +1070,7 @@ async function postAdminMessageSafely(
         taskGid: job.asanaTaskGid,
         customerName: customerNameFromNotes(notes),
         requestType: requestTypeFromNotes(notes),
+        slackUserId: slackUserIdFromNotes(notes) || undefined,
         accounts: allSlots(job).map((slot, index) => ({
           account: signInName(slot),
           email: emails[index] || undefined,

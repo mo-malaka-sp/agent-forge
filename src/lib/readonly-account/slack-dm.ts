@@ -432,6 +432,7 @@ export type AdminAccountInput = {
   taskGid: string;
   customerName?: string;
   requestType?: AdminRequestType | null;
+  slackUserId?: string;
   accounts: AdminAccount[];
   // The last result, shown under the accounts (for example "Extended until ...").
   status?: string;
@@ -458,9 +459,11 @@ export function adminAccountMessage(input: AdminAccountInput): SlackMessage {
   const name = (input.customerName ?? "").trim();
   const header = `*SAF Test Drive${name ? ` for ${escapeSlack(name)}` : ""}*`;
   const typeLabel = adminRequestTypeLabel(input.requestType);
-  const lines = input.accounts.map(
-    (entry) => `- Username: \`${entry.account}\`${entry.email ? ` | Email: ${escapeSlack(entry.email)}` : ""}`,
-  );
+  const internalUser = input.requestType === "internal" && input.slackUserId ? `<@${input.slackUserId}>` : "";
+  const lines = input.accounts.map((entry) => {
+    const owner = internalUser ? ` | User: ${internalUser}` : entry.email ? ` | Email: ${escapeSlack(entry.email)}` : "";
+    return `Username: \`${entry.account}\`${owner}`;
+  });
   const taskLink = `<https://app.asana.com/0/0/${input.taskGid}/f|${input.taskGid}>`;
   const text = [
     header,

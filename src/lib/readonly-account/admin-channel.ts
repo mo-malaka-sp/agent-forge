@@ -47,7 +47,13 @@ export type AdminPostOutcome = "posted" | "already_posted" | "not_configured" | 
 // A failed post releases the claim, so the next delivery can try again.
 export async function postAdminAccountMessageOnce(
   store: SafPocStore,
-  input: { taskGid: string; customerName?: string; requestType?: AdminRequestType | null; accounts: AdminAccount[] },
+  input: {
+    taskGid: string;
+    customerName?: string;
+    requestType?: AdminRequestType | null;
+    slackUserId?: string;
+    accounts: AdminAccount[];
+  },
   options: { env?: NodeJS.ProcessEnv; slack?: SlackDmOptions } = {},
 ): Promise<AdminPostOutcome> {
   const channel = adminChannelId(options.env);
@@ -90,6 +96,7 @@ export async function updateAdminAccountMessage(
     taskGid,
     customerName: input.context?.customerName,
     requestType: input.context?.requestType,
+    slackUserId: record.slackUserId,
     accounts: record.accounts.map((entry) => ({
       account: entry.account,
       email: emails[entry.account.toLowerCase()] || undefined,

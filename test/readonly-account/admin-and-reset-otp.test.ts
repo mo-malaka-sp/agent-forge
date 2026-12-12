@@ -328,7 +328,7 @@ describe("Admin channel message", () => {
     assert.match(text, /Acme &lt;Corp&gt;/);
     assert.match(text, /Type: Customer/);
     assert.match(text, /one@acme\.example/);
-    assert.match(text, new RegExp(ACCOUNT_ONE.replace(/\./g, "\\.")));
+    assert.match(text, new RegExp(`^Username: \`${ACCOUNT_ONE.replace(/\./g, "\\.")}\``, "m"));
     assert.match(text, new RegExp(`<https://app\\.asana\\.com/0/0/${TASK}/f\\|${TASK}>`));
     const buttons = buttonsOf(message);
     assert.deepEqual(
