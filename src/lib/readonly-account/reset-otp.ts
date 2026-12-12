@@ -3,6 +3,7 @@ import type { SafPocStore } from "@/lib/saf-poc/storage";
 import {
   EXPIRY_PREFIX,
   expiryKey,
+  updateExpiryRecord,
   type ExpiryAccount,
   type ExpiryRecord,
   type ExpiryTaskContext,
@@ -123,15 +124,11 @@ export async function refreshResetOtp(
   try {
     const { message } = await options.refresh({ taskGid: input.taskGid, index: input.index });
     // Re-arm the follow-up check for the new code cycle: record the new issue time and clear otpPromptedAt.
-    const nextAccounts = record.accounts.map((entry, idx) => {
-      if (idx !== input.index) {
-        return entry;
-      }
+    await updateAccount(store, input.taskGid, input.index, (entry) => {
       const { otpPromptedAt: _cleared, ...rest } = entry;
       void _cleared;
       return { ...rest, codeIssuedAt: now.toISOString() };
     });
-    await store.put<ExpiryRecord>(expiryKey(input.taskGid), { ...record, accounts: nextAccounts });
     return { ok: true, message };
   } catch (error) {
     console.error(
@@ -153,8 +150,23 @@ export type OtpSweepSummary = {
   failed: number;
 };
 
+// Writes one account's change onto the latest saved record. See updateExpiryRecord.
+async function updateAccount(
+  store: SafPocStore,
+  taskGid: string,
+  index: number,
+  change: (entry: ExpiryAccount) => ExpiryAccount,
+): Promise<void> {
+  await updateExpiryRecord(store, taskGid, (latest) => ({
+    ...latest,
+    accounts: latest.accounts.map((entry, idx) => (idx === index ? change(entry) : entry)),
+  }));
+}
+
 // Checks active Test Drive accounts past the configured delay. If the customer has not logged in
 // or set a password, sends one follow-up DM per unactivated account with the Reset OTP button.
+// Each account is written as soon as it is decided, onto the latest record, so a concurrent sweep or
+// answer that saved in the meantime is not overwritten.
 export async function sweepUnactivatedOtpAccounts(
   store: SafPocStore,
   options: {
@@ -178,23 +190,26 @@ export async function sweepUnactivatedOtpAccounts(
     if (summary.checked >= maxChecks) {
       break;
     }
-    const record = row.value;
-    if (record.removedAt || !record.slackUserId) {
+    const taskGid = row.value.taskGid;
+    if (row.value.removedAt || !row.value.slackUserId) {
       continue;
     }
-    let updatedAccounts: ExpiryAccount[] | null = null;
-    let contextLoaded = false;
-    let context: ExpiryTaskContext | null = null;
+    // undefined until the first account needs a DM, so the task context is read at most once.
+    let context: ExpiryTaskContext | null | undefined;
 
-    for (let index = 0; index < record.accounts.length; index += 1) {
+    for (let index = 0; index < row.value.accounts.length; index += 1) {
       if (summary.checked >= maxChecks) {
         break;
       }
-      const entry = (updatedAccounts ?? record.accounts)[index]!;
+      const latest = await store.get<ExpiryRecord>(expiryKey(taskGid));
+      const entry = latest?.accounts[index];
+      if (!latest || !entry || latest.removedAt) {
+        break;
+      }
       if (entry.removedAt || entry.activatedAt || entry.otpPromptedAt) {
         continue;
       }
-      const issuedAt = entry.codeIssuedAt ?? record.createdAt;
+      const issuedAt = entry.codeIssuedAt ?? latest.createdAt;
       if (now.getTime() < Date.parse(issuedAt) + delayMs) {
         continue;
       }
@@ -209,7 +224,7 @@ export async function sweepUnactivatedOtpAccounts(
           JSON.stringify({
             timestamp: now.toISOString(),
             kind: "otp-sweep-check",
-            taskGid: record.taskGid,
+            taskGid,
             account: entry.account,
             error: error instanceof Error ? error.message : "unknown_error",
           }),
@@ -218,23 +233,21 @@ export async function sweepUnactivatedOtpAccounts(
       }
 
       if (isActivated) {
-        updatedAccounts = updatedAccounts ?? [...record.accounts];
-        updatedAccounts[index] = { ...entry, activatedAt: now.toISOString() };
+        await updateAccount(store, taskGid, index, (current) => ({ ...current, activatedAt: now.toISOString() }));
         summary.activated += 1;
         continue;
       }
 
-      if (!contextLoaded) {
-        contextLoaded = true;
+      if (context === undefined) {
         context = options.loadTaskContext
-          ? await options.loadTaskContext(record.taskGid).catch(() => null)
+          ? await options.loadTaskContext(taskGid).catch(() => null)
           : null;
       }
       const email = context?.emailByAccount?.[entry.account.toLowerCase()] || undefined;
       const result = await sendPrompt(
         {
-          slackUserId: record.slackUserId,
-          taskGid: record.taskGid,
+          slackUserId: latest.slackUserId,
+          taskGid,
           index,
           account: entry.account,
           email,
@@ -243,16 +256,11 @@ export async function sweepUnactivatedOtpAccounts(
         options.slack,
       );
       if (result.status === "sent") {
-        updatedAccounts = updatedAccounts ?? [...record.accounts];
-        updatedAccounts[index] = { ...entry, otpPromptedAt: now.toISOString() };
+        await updateAccount(store, taskGid, index, (current) => ({ ...current, otpPromptedAt: now.toISOString() }));
         summary.prompted += 1;
       } else {
         summary.failed += 1;
       }
-    }
-
-    if (updatedAccounts) {
-      await store.put<ExpiryRecord>(expiryKey(record.taskGid), { ...record, accounts: updatedAccounts });
     }
   }
 

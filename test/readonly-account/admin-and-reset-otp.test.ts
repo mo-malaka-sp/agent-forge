@@ -14,6 +14,7 @@ import {
   finishTestDriveAnswers,
   recordTestDriveAccounts,
   requestTestDriveAnswer,
+  sweepTestDriveExpiries,
   type ExpiryRecord,
 } from "@/lib/readonly-account/expiry";
 import {
@@ -206,6 +207,34 @@ describe("Reset OTP button and follow-up DM", () => {
 });
 
 describe("Unactivated OTP follow-up sweep", () => {
+  it("does not drop the expiry prompt time when the expiry sweep saves while the follow-up sweep runs", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const later = new Date("2026-12-20T10:00:00.000Z");
+    const sentOk = async () => ({ status: "sent" as const, detail: "ok", sentAt: later.toISOString() });
+    let expiryRan = false;
+
+    await sweepUnactivatedOtpAccounts(store, {
+      now: later,
+      env: {},
+      checkActivated: async () => false,
+      loadTaskContext: async () => null,
+      sendPrompt: async () => {
+        // The expiry sweep saves promptedAt while the follow-up sweep is in progress.
+        if (!expiryRan) {
+          expiryRan = true;
+          await sweepTestDriveExpiries(store, { now: later, sendPrompt: sentOk, loadTaskContext: async () => null });
+        }
+        return { status: "sent" as const, detail: "ok", sentAt: later.toISOString() };
+      },
+    });
+
+    const saved = await store.get<ExpiryRecord>(expiryKey(TASK));
+    assert.equal(saved?.promptedAt, later.toISOString(), "the expiry prompt time survives");
+    assert.ok(saved?.accounts[0]?.otpPromptedAt);
+    assert.ok(saved?.accounts[1]?.otpPromptedAt);
+  });
+
   it("defaults to 72 hours and respects READONLY_OTP_CHECK_MINUTES for testing", () => {
     assert.equal(otpCheckDelayMs({}), 72 * 60 * 60 * 1000);
     assert.equal(otpCheckDelayMs({ READONLY_OTP_CHECK_MINUTES: "15" }), 15 * 60 * 1000);

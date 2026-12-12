@@ -196,6 +196,23 @@ async function loadContext(
   }
 }
 
+// Applies one change to the latest saved record. The sweeps and the answers run at the same time, so a
+// record read at the start of a run can be stale by the time it is written. Reading it again here keeps
+// fields another writer saved (for example promptedAt or an answer) from being dropped.
+export async function updateExpiryRecord(
+  store: SafPocStore,
+  taskGid: string,
+  change: (latest: ExpiryRecord) => ExpiryRecord,
+): Promise<boolean> {
+  const key = expiryKey(taskGid);
+  const latest = await store.get<ExpiryRecord>(key);
+  if (!latest) {
+    return false;
+  }
+  await store.put<ExpiryRecord>(key, change(latest));
+  return true;
+}
+
 export async function sweepTestDriveExpiries(
   store: SafPocStore,
   options: {
@@ -244,7 +261,7 @@ export async function sweepTestDriveExpiries(
     );
     if (result.status === "sent") {
       prompted += 1;
-      await store.put<ExpiryRecord>(expiryKey(record.taskGid), { ...record, promptedAt: now.toISOString() });
+      await updateExpiryRecord(store, record.taskGid, (latest) => ({ ...latest, promptedAt: now.toISOString() }));
     } else {
       failed += 1;
     }
