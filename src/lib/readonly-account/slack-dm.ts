@@ -109,13 +109,12 @@ const MAX_BUTTON_URL_LENGTH = 3000;
 // A plain address only. Anything else is left out of the draft's To line.
 const PLAIN_EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 
-// The draft to this account's customer: their email is the recipient, and the body holds the login URL,
-// username and one-time code for this account. The requester reviews the draft and sends it.
-// Returns null when the link would be too long for a Slack button.
-export function customerDraftUrl(input: TestDriveDm): string | null {
-  const subject = "SailPoint SAF Test Drive";
-  const body = [
-    "Welcome to SailPoint’s SAF Test Drive!",
+export const CUSTOMER_EMAIL_SUBJECT = "SailPoint Agentic Fabric Test Drive";
+
+// Shared email body for both the Outlook Online draft and the copy-paste block in the DM.
+export function customerEmailBody(input: TestDriveDm): string {
+  return [
+    "Welcome to SailPoint’s Agentic Fabric Test Drive!",
     "",
     "Your evaluation account is provisioned and ready. Your sign-in details are below:",
     "",
@@ -131,14 +130,21 @@ export function customerDraftUrl(input: TestDriveDm): string | null {
     "",
     "Enjoy the drive,",
   ].join("\n");
+}
+
+// The draft to this account's customer: their email is the recipient, and the body holds the login URL,
+// username and one-time code for this account. The requester reviews the draft and sends it.
+// Returns null when the link would be too long for a Slack button.
+export function customerDraftUrl(input: TestDriveDm): string | null {
+  const body = customerEmailBody(input);
   const email = input.account.email?.trim() ?? "";
   const to = PLAIN_EMAIL.test(email) ? `to=${encodeURIComponent(email)}&` : "";
-  const url = `${OUTLOOK_WEB_COMPOSE_URL}?${to}subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+  const url = `${OUTLOOK_WEB_COMPOSE_URL}?${to}subject=${encodeURIComponent(CUSTOMER_EMAIL_SUBJECT)}&body=${encodeURIComponent(body)}`;
   return url.length > MAX_BUTTON_URL_LENGTH ? null : url;
 }
 
 // The requester's DM for one account. The text is mrkdwn. With the draft option, a button under it
-// opens the customer draft in Outlook. The button stays on the DM after a click so the requester
+// opens the customer draft in Outlook Online. The button stays on the DM after a click so the requester
 // can open the draft again if needed. The username and code are code spans, so Slack does not turn an
 // email-shaped username into a mailto link. The customer name is escaped, so text from the form cannot
 // create a mention or a link.
@@ -149,6 +155,12 @@ export function testDriveDmMessage(input: TestDriveDm, options: { draft?: boolea
   const sendLine = email
     ? `Send the following credentials and instructions to ${escapeSlack(email)}`
     : "Send the following credentials and instructions to the customer";
+  const copyLines = [
+    ...(email ? [`To: ${email}`] : []),
+    `Subject: ${CUSTOMER_EMAIL_SUBJECT}`,
+    "",
+    customerEmailBody(input),
+  ];
   const text = [
     header,
     ...(email ? [`Customer email: ${escapeSlack(email)}`] : []),
@@ -158,11 +170,7 @@ export function testDriveDmMessage(input: TestDriveDm, options: { draft?: boolea
     "",
     sendLine,
     "```",
-    `Username: ${input.account.account}`,
-    `One-time code: ${input.account.code} (valid for 72 hours)`,
-    "",
-    "To sign in:",
-    ...signInSteps(input.tenantLink),
+    ...copyLines,
     "```",
   ].join("\n");
   const draft = options.draft === false ? null : customerDraftUrl(input);
@@ -172,7 +180,7 @@ export function testDriveDmMessage(input: TestDriveDm, options: { draft?: boolea
       type: "button",
       action_id: OUTLOOK_DRAFT_ACTION,
       style: "primary",
-      text: { type: "plain_text", text: "Draft email to customer" },
+      text: { type: "plain_text", text: "Draft email in Outlook Online" },
       url: draft,
     });
   }

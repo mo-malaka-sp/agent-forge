@@ -233,11 +233,15 @@ describe("Test Drive DM message", () => {
     const message = testDriveDmMessage({ ...DM, account: { ...DM.account, email: "buyer@acme.example" } });
     assert.match(message.text, /Username: `jade\.ortiz@testmail\.identitysoon\.com`/);
     assert.match(message.text, /One-time code: `261856` \(valid for 72 hours\)/);
-    const actions = (message.blocks as Array<{ type: string; elements?: Array<{ action_id: string; url: string }> }>).find(
-      (block) => block.type === "actions",
-    );
+    const actions = (
+      message.blocks as Array<{
+        type: string;
+        elements?: Array<{ action_id: string; text?: { text: string }; url: string }>;
+      }>
+    ).find((block) => block.type === "actions");
     const draft = new URL(actions?.elements?.[0]?.url ?? "");
     assert.equal(actions?.elements?.[0]?.action_id, "saf_outlook_draft");
+    assert.equal(actions?.elements?.[0]?.text?.text, "Draft email in Outlook Online");
     assert.equal(draft.origin + draft.pathname, "https://outlook.office.com/mail/deeplink/compose");
     assert.equal(draft.searchParams.get("to"), "buyer@acme.example");
   });
@@ -250,7 +254,7 @@ describe("Test Drive DM message", () => {
         account: { ...DM.account, email: "buyer@acme.example" },
       }) ?? "",
     );
-    assert.equal(url.searchParams.get("subject"), "SailPoint SAF Test Drive");
+    assert.equal(url.searchParams.get("subject"), "SailPoint Agentic Fabric Test Drive");
     const body = url.searchParams.get("body") ?? "";
     assert.match(body, /Username: jade\.ortiz@testmail\.identitysoon\.com/);
     assert.match(body, /One-time code: 261856/);
@@ -268,7 +272,7 @@ describe("Test Drive DM message", () => {
     assert.equal(
       url.searchParams.get("body"),
       [
-        "Welcome to SailPoint’s SAF Test Drive!",
+        "Welcome to SailPoint’s Agentic Fabric Test Drive!",
         "",
         "Your evaluation account is provisioned and ready. Your sign-in details are below:",
         "",
@@ -355,13 +359,19 @@ describe("Test Drive DM message", () => {
       assert.ok(found >= position, step);
       position = found + step.length;
     }
-    assert.match(text, /Send the following credentials and instructions to the customer\n```\nUsername:/);
-    assert.match(text, /One-time code: 261856 \(valid for 72 hours\)/);
+    assert.match(
+      text,
+      /Send the following credentials and instructions to the customer\n```\nSubject: SailPoint Agentic Fabric Test Drive\n\nWelcome to SailPoint’s Agentic Fabric Test Drive!/,
+    );
+    assert.match(text, /One-time code: 261856 \(This code will expire within 72 hours\)/);
   });
 
   it("addresses the copyable credentials block to the customer email when known", () => {
     const text = testDriveDmMessage({ ...DM, account: { ...DM.account, email: "buyer@acme.example" } }).text;
-    assert.match(text, /Send the following credentials and instructions to buyer@acme\.example\n```\nUsername:/);
+    assert.match(
+      text,
+      /Send the following credentials and instructions to buyer@acme\.example\n```\nTo: buyer@acme\.example\nSubject: SailPoint Agentic Fabric Test Drive\n\nWelcome to SailPoint’s Agentic Fabric Test Drive!/,
+    );
   });
 
   it("sends one DM per account, through the same send path", async () => {
