@@ -1668,6 +1668,7 @@ describe("Asana intake: MNDA and up to three emails", () => {
     assert.deepEqual(intakeFromNotes("MNDA Signed?: Yes\nMain Contact Email(s): a.one@example.com"), {
       mndaSigned: true,
       emailCount: 1,
+      requestType: null,
     });
     assert.equal(intakeFromNotes("MNDA Signed?: No").mndaSigned, false);
     assert.equal(intakeFromNotes("Requester: Mo").mndaSigned, null);

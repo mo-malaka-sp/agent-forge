@@ -755,4 +755,32 @@ describe("Pending deprovision across ticks", () => {
     assert.equal(replies[0].replace, true);
     assert.match(replies[1].text, /took too long/);
   });
+
+  it("skips internal never-expiring accounts during the 10-business-day expiry sweep", async () => {
+    const store = memorySafStore();
+    await recordTestDriveAccounts(store, {
+      taskGid: TASK,
+      slackUserId: REQUESTER,
+      createdAt: "2026-12-01T10:00:00.000Z",
+      neverExpires: true,
+      accounts: [
+        {
+          account: "happy.panda2222@testmail.identitysoon.com",
+          signInName: "happy.panda2222@testmail.identitysoon.com",
+          identityId: "id-1",
+          codeIssuedAt: "2026-12-01T10:00:00.000Z",
+        },
+      ],
+    });
+    let prompted = 0;
+    const summary = await sweepTestDriveExpiries(store, {
+      now: new Date("2026-12-30T10:00:00.000Z"),
+      sendPrompt: async () => {
+        prompted += 1;
+        return { status: "sent", detail: "ok", sentAt: "2026-12-30T10:00:00.000Z" };
+      },
+    });
+    assert.equal(summary.prompted, 0);
+    assert.equal(prompted, 0);
+  });
 });

@@ -60,6 +60,8 @@ export type ExpiryRecord = {
   slackUserId: string;
   createdAt: string;
   accounts: ExpiryAccount[];
+  // Internal employee credentials do not expire on the 10-business-day schedule.
+  neverExpires?: boolean;
   promptedAt?: string;
   removedAt?: string;
   // The requester's answer, saved by the button click and carried out by the scheduled tick.
@@ -131,13 +133,18 @@ export async function recordTestDriveAccounts(
     taskGid: string;
     slackUserId: string;
     createdAt: string;
+    neverExpires?: boolean;
     accounts: Array<{ account: string; signInName: string; identityId: string | null; codeIssuedAt?: string }>;
   },
 ): Promise<void> {
   const key = expiryKey(input.taskGid);
   const existing = await store.get<ExpiryRecord>(key);
   if (existing && sameAccounts(existing.accounts, input.accounts)) {
-    await store.put<ExpiryRecord>(key, { ...existing, slackUserId: input.slackUserId });
+    await store.put<ExpiryRecord>(key, {
+      ...existing,
+      slackUserId: input.slackUserId,
+      ...(input.neverExpires ? { neverExpires: true } : {}),
+    });
     return;
   }
   const expiresAt = nextExpiry(new Date(input.createdAt)).toISOString();
@@ -145,6 +152,7 @@ export async function recordTestDriveAccounts(
     taskGid: input.taskGid,
     slackUserId: input.slackUserId,
     createdAt: input.createdAt,
+    ...(input.neverExpires ? { neverExpires: true } : {}),
     accounts: input.accounts.map((entry) => ({
       account: entry.account,
       signInName: entry.signInName,
@@ -156,7 +164,7 @@ export async function recordTestDriveAccounts(
 }
 
 function isDue(record: ExpiryRecord, now: Date): boolean {
-  if (record.removedAt) {
+  if (record.removedAt || record.neverExpires) {
     return false;
   }
   const due = record.accounts.some((entry) => Date.parse(entry.expiresAt) <= now.getTime());

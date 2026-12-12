@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { contactEmailsFromNotes, intakeFromNotes } from "@/lib/readonly-account/asana";
+import { contactEmailsFromNotes, intakeFromNotes, isInternalRequest, requestTypeFromNotes } from "@/lib/readonly-account/asana";
 
 const LINK = "SFDC Opportunity Link: https://sailpoint.lightning.force.com/lightning/r/Opportunity/006VO00000D2yqHYAR/view";
 
@@ -63,5 +63,14 @@ describe("Main Contact Email(s) parsing", () => {
   it("counts four pasted emails so the request is declined as too many", () => {
     const notes = ["Main Contact Email(s):", "a@x.com", "b@x.com", "c@x.com", "d@x.com", "", LINK].join("\n");
     assert.equal(intakeFromNotes(notes).emailCount, 4);
+  });
+
+  it("recognizes internal employee requests and bypasses MNDA and email count", () => {
+    const notes = ["Request For: Internal SailPoint employee", "Slack User ID: U0AUACHKTDF"].join("\n");
+    assert.equal(requestTypeFromNotes(notes), "internal");
+    assert.equal(isInternalRequest(notes), true);
+    assert.deepEqual(intakeFromNotes(notes), { mndaSigned: null, emailCount: 0, requestType: "internal" });
+    assert.equal(requestTypeFromNotes("Request For: Partner\nSlack User ID: U0AUACHKTDF"), "partner");
+    assert.equal(requestTypeFromNotes("Request For: Customer\nSlack User ID: U0AUACHKTDF"), "customer");
   });
 });

@@ -374,6 +374,17 @@ describe("Test Drive DM message", () => {
     );
   });
 
+  it("renders a personal DM with no email copy or Outlook button for internal employees", () => {
+    const message = testDriveDmMessage({ ...DM, internal: true });
+    assert.equal(message.blocks, undefined);
+    assert.match(message.text, /personal Test Drive credentials/);
+    assert.match(message.text, /do not expire/);
+    assert.match(message.text, /Username: `jade\.ortiz@testmail\.identitysoon\.com`/);
+    assert.match(message.text, /One-time code: `261856` \(valid for 72 hours\)/);
+    assert.doesNotMatch(message.text, /```/);
+    assert.doesNotMatch(message.text, /Send the following/);
+  });
+
   it("sends one DM per account, through the same send path", async () => {
     const slack = fakeSlack();
     const result = await sendTestDriveDm(DM, slack.options);

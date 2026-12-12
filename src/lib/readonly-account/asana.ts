@@ -640,14 +640,48 @@ const NEXT_FIELD_LINE = /^\s*[A-Za-z][A-Za-z /()#.-]*:/;
 const EMAIL_IN_TEXT = /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/g;
 // Written by the intake form as "Prospect/Customer: {Customer}". The spec lists this line; confirm on a live task.
 const PROSPECT_LINE = /^\s*Prospect\/Customer:[ \t]*(.*)$/im;
+// Written by the intake form as "Request For: Internal SailPoint employee | Customer | Partner".
+const REQUEST_FOR_LINE = /^\s*Request For:[ \t]*(.+?)\s*$/im;
 
-export type TaskIntake = { mndaSigned: boolean | null; emailCount: number };
+export type TestDriveRequestType = "internal" | "customer" | "partner";
+
+export function requestTypeFromNotes(notes: string): TestDriveRequestType | null {
+  const raw = notes.match(REQUEST_FOR_LINE)?.[1]?.trim().toLowerCase() ?? "";
+  if (!raw) {
+    return null;
+  }
+  if (raw.startsWith("internal")) {
+    return "internal";
+  }
+  if (raw === "partner") {
+    return "partner";
+  }
+  if (raw === "customer") {
+    return "customer";
+  }
+  return null;
+}
+
+export function isInternalRequest(notes: string): boolean {
+  return requestTypeFromNotes(notes) === "internal";
+}
+
+export type TaskIntake = {
+  mndaSigned: boolean | null;
+  emailCount: number;
+  requestType: TestDriveRequestType | null;
+};
 
 export function intakeFromNotes(notes: string): TaskIntake {
+  const requestType = requestTypeFromNotes(notes);
+  if (requestType === "internal") {
+    return { mndaSigned: null, emailCount: 0, requestType };
+  }
   const mnda = notes.match(MNDA_LINE)?.[1]?.toLowerCase();
   return {
     mndaSigned: mnda === "yes" ? true : mnda === "no" ? false : null,
     emailCount: contactEmailsFromNotes(notes).length,
+    requestType,
   };
 }
 
@@ -845,8 +879,9 @@ async function deliverDm(
     return;
   }
   const slackUserId = slackUserIdFromNotes(notes);
-  const customerName = customerNameFromNotes(notes);
-  const emails = customerEmailsFor(notes);
+  const internal = isInternalRequest(notes);
+  const customerName = internal ? "" : customerNameFromNotes(notes);
+  const emails = internal ? [] : customerEmailsFor(notes);
   const link = tenantLink(options.desk);
   const slots = allSlots(job);
   // One DM per account, in account order. A slot that was already sent is skipped. The loop
@@ -861,6 +896,7 @@ async function deliverDm(
         slackUserId,
         customerName,
         tenantLink: link,
+        internal,
         account: {
           account: signInName(slot),
           code: slot.resetCode ?? "",
@@ -905,6 +941,7 @@ async function deliverDm(
         taskGid: job.asanaTaskGid,
         slackUserId,
         createdAt: job.createdAt,
+        neverExpires: internal,
         accounts: allSlots(job).map((slot) => ({
           account: signInName(slot),
           signInName: signInName(slot),
@@ -1123,12 +1160,14 @@ export async function refreshResetOtpDm(
     const code = await issueResetCode(client, slot);
     // The new issue time is saved, so the next press knows when this code expires. The code itself is not.
     await persistJob(store, saved);
-    const emails = customerEmailsFor(notes);
+    const internal = isInternalRequest(notes);
+    const emails = internal ? [] : customerEmailsFor(notes);
     return {
       message: testDriveDmMessage({
         slackUserId: slackUserIdFromNotes(notes),
-        customerName: customerNameFromNotes(notes),
+        customerName: internal ? "" : customerNameFromNotes(notes),
         tenantLink: tenantLink(desk),
+        internal,
         account: { account: signInName(slot), code, email: emails[input.index] || undefined },
       }),
     };

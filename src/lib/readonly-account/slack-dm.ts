@@ -63,6 +63,9 @@ export type TestDriveDm = {
   account: DmAccount;
   customerName?: string;
   tenantLink: string;
+  // When true, the requester is an internal SailPoint employee requesting personal credentials:
+  // no customer email copy-paste block and no Outlook Online draft button.
+  internal?: boolean;
 };
 
 export type SlackMessage = { text: string; blocks?: unknown[] };
@@ -149,6 +152,20 @@ export function customerDraftUrl(input: TestDriveDm): string | null {
 // email-shaped username into a mailto link. The customer name is escaped, so text from the form cannot
 // create a mention or a link.
 export function testDriveDmMessage(input: TestDriveDm, options: { draft?: boolean } = {}): SlackMessage {
+  if (input.internal) {
+    const text = [
+      "*Your SailPoint Agentic Fabric Test Drive is ready*",
+      "",
+      "Here are your personal Test Drive credentials. They are assigned to you and do not expire.",
+      "",
+      `Username: \`${input.account.account}\``,
+      `One-time code: \`${input.account.code}\` (valid for 72 hours)`,
+      "",
+      "To sign in:",
+      ...signInSteps(input.tenantLink),
+    ].join("\n");
+    return { text };
+  }
   const name = (input.customerName ?? "").trim();
   const header = name ? `*Test Drive is ready for ${escapeSlack(name)}*` : "*Your SAF Test Drive is ready*";
   const email = input.account.email?.trim() ?? "";
