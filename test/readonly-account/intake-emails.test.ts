@@ -1,9 +1,27 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { contactEmailsFromNotes, intakeFromNotes, isInternalRequest, requestTypeFromNotes } from "@/lib/readonly-account/asana";
+import {
+  contactEmailsFromNotes,
+  intakeFromNotes,
+  isInternalRequest,
+  requesterNameFromNotes,
+  requestTypeFromNotes,
+} from "@/lib/readonly-account/asana";
 
 const LINK = "SFDC Opportunity Link: https://sailpoint.lightning.force.com/lightning/r/Opportunity/006VO00000D2yqHYAR/view";
+
+describe("Requester name parsing", () => {
+  it("reads the Requester line written by the workflow", () => {
+    assert.equal(requesterNameFromNotes("Requester: Mo Malaka\nRequest For: Internal SailPoint employee"), "Mo Malaka");
+  });
+
+  it("returns empty when the line is missing or still holds an unfilled variable", () => {
+    assert.equal(requesterNameFromNotes("Request For: Internal SailPoint employee"), "");
+    assert.equal(requesterNameFromNotes("Requester: {Person who used this workflow}"), "");
+    assert.equal(requesterNameFromNotes("Requester: <@U0AUACHKTDF>"), "");
+  });
+});
 
 describe("Main Contact Email(s) parsing", () => {
   it("accepts commas, spaces and semicolons on one line", () => {

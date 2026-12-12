@@ -716,6 +716,17 @@ export function customerNameFromNotes(notes: string): string {
   return (notes.match(PROSPECT_LINE)?.[1] ?? "").trim();
 }
 
+// The internal requester's Slack display name, written by the workflow as "Requester: {name}".
+// Empty when the line is missing or still holds an unfilled variable, so the caller can fall back.
+const REQUESTER_LINE = /^\s*Requester:[ \t]*(.*)$/im;
+export function requesterNameFromNotes(notes: string): string {
+  const raw = (notes.match(REQUESTER_LINE)?.[1] ?? "").replace(/\s+/g, " ").trim();
+  if (!raw || /[{}<>]/.test(raw)) {
+    return "";
+  }
+  return raw.slice(0, 80);
+}
+
 // Account emails are kept in their own block, outside the fulfillment block that Power Automate
 // may parse. One line per account, in account order. "none" marks an account with no email.
 const CUSTOMER_EMAILS_START = "--- CUSTOMER EMAILS ---";
@@ -1071,6 +1082,7 @@ async function postAdminMessageSafely(
         customerName: customerNameFromNotes(notes),
         requestType: requestTypeFromNotes(notes),
         slackUserId: slackUserIdFromNotes(notes) || undefined,
+        requesterName: requesterNameFromNotes(notes) || undefined,
         accounts: allSlots(job).map((slot, index) => ({
           account: signInName(slot),
           email: emails[index] || undefined,

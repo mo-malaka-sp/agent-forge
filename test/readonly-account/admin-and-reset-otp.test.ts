@@ -331,6 +331,30 @@ describe("Admin channel message", () => {
     assert.match(text, new RegExp(`^Username: \`${ACCOUNT_ONE.replace(/\./g, "\\.")}\``, "m"));
   });
 
+  it("uses the name from the Asana notes without calling Slack users.info", async () => {
+    const calls: Array<{ method: string; body: unknown }> = [];
+    const slack = fakeSlack([{ ok: true, ts: "1700000000.000200", channel: { id: CHANNEL } }], calls);
+    const env = { READONLY_ADMIN_SLACK_CHANNEL_ID: CHANNEL } as NodeJS.ProcessEnv;
+    const outcome = await postAdminAccountMessageOnce(
+      memorySafStore(),
+      {
+        taskGid: TASK,
+        requestType: "internal",
+        slackUserId: REQUESTER,
+        requesterName: "Mo Malaka",
+        accounts: [{ account: ACCOUNT_ONE }],
+      },
+      { env, slack },
+    );
+    assert.equal(outcome, "posted");
+    assert.deepEqual(
+      calls.map((call) => call.method),
+      ["chat.postMessage"],
+    );
+    const body = calls[0]?.body as { blocks: Array<{ text?: { text: string } }> };
+    assert.match(body.blocks[0]?.text?.text ?? "", /User: `@Mo Malaka`/);
+  });
+
   it("looks up the display name with users.info and returns null when the lookup fails", async () => {
     const calls: Array<{ method: string; body: unknown }> = [];
     const ok = fakeSlack([{ ok: true, user: { profile: { display_name: "Mo Malaka" } } }], calls);

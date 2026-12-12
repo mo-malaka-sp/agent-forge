@@ -54,6 +54,8 @@ export async function postAdminAccountMessageOnce(
     customerName?: string;
     requestType?: AdminRequestType | null;
     slackUserId?: string;
+    // Read from the Asana notes when the workflow wrote it. Otherwise looked up in Slack.
+    requesterName?: string;
     accounts: AdminAccount[];
   },
   options: { env?: NodeJS.ProcessEnv; slack?: SlackDmOptions } = {},
@@ -68,8 +70,9 @@ export async function postAdminAccountMessageOnce(
     return "already_posted";
   }
   const requesterName =
-    input.requestType === "internal" && input.slackUserId
-      ? ((await slackDisplayName(input.slackUserId, options.slack)) ?? undefined)
+    input.requestType === "internal"
+      ? (input.requesterName ||
+          (input.slackUserId ? ((await slackDisplayName(input.slackUserId, options.slack)) ?? undefined) : undefined))
       : undefined;
   const message = adminAccountMessage({ ...input, requesterName, active: true });
   const posted: ChannelResult = await postChannelMessage({ channel, ...message }, options.slack);
