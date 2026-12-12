@@ -316,17 +316,20 @@ describe("Unactivated OTP follow-up sweep", () => {
 });
 
 describe("Admin channel message", () => {
-  it("shows name, emails and usernames, with Extend and a confirmed Deprovision", () => {
+  it("shows name, type, emails, usernames, Asana link, with Extend and a confirmed Deprovision", () => {
     const message = adminAccountMessage({
       taskGid: TASK,
       customerName: "Acme <Corp>",
+      requestType: "customer",
       accounts: [{ account: ACCOUNT_ONE, email: "one@acme.example" }],
       active: true,
     });
     const text = (message.blocks?.[0] as { text: { text: string } }).text.text;
     assert.match(text, /Acme &lt;Corp&gt;/);
+    assert.match(text, /Type: Customer/);
     assert.match(text, /one@acme\.example/);
     assert.match(text, new RegExp(ACCOUNT_ONE.replace(/\./g, "\\.")));
+    assert.match(text, new RegExp(`<https://app\\.asana\\.com/0/0/${TASK}/f\\|${TASK}>`));
     const buttons = buttonsOf(message);
     assert.deepEqual(
       buttons.map((button) => [button.action_id, button.value]),

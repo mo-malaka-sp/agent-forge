@@ -426,9 +426,12 @@ export async function sendOtpPromptDm(
 // the team's own view of each request. Customer emails still never go to a submission thread.
 export type AdminAccount = { account: string; email?: string };
 
+export type AdminRequestType = "internal" | "customer" | "partner";
+
 export type AdminAccountInput = {
   taskGid: string;
   customerName?: string;
+  requestType?: AdminRequestType | null;
   accounts: AdminAccount[];
   // The last result, shown under the accounts (for example "Extended until ...").
   status?: string;
@@ -436,15 +439,35 @@ export type AdminAccountInput = {
   active: boolean;
 };
 
+function adminRequestTypeLabel(type: AdminRequestType | null | undefined): string | null {
+  if (type === "internal") {
+    return "Internal SailPoint employee";
+  }
+  if (type === "customer") {
+    return "Customer";
+  }
+  if (type === "partner") {
+    return "Partner";
+  }
+  return null;
+}
+
 // The single admin channel message for one Asana task. Extend and Deprovision carry the task id.
 // Deprovision asks for confirmation first, because it removes the accounts.
 export function adminAccountMessage(input: AdminAccountInput): SlackMessage {
   const name = (input.customerName ?? "").trim();
   const header = `*SAF Test Drive${name ? ` for ${escapeSlack(name)}` : ""}*`;
+  const typeLabel = adminRequestTypeLabel(input.requestType);
   const lines = input.accounts.map(
     (entry) => `- Username: \`${entry.account}\`${entry.email ? ` | Email: ${escapeSlack(entry.email)}` : ""}`,
   );
-  const text = [header, ...lines, `Asana task: ${input.taskGid}`].join("\n");
+  const taskLink = `<https://app.asana.com/0/0/${input.taskGid}/f|${input.taskGid}>`;
+  const text = [
+    header,
+    ...(typeLabel ? [`Type: ${typeLabel}`] : []),
+    ...lines,
+    `Asana task: ${taskLink}`,
+  ].join("\n");
   const blocks: unknown[] = [{ type: "section", text: { type: "mrkdwn", text } }];
   if (input.status) {
     blocks.push({ type: "context", elements: [{ type: "mrkdwn", text: escapeSlack(input.status) }] });

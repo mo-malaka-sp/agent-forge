@@ -771,6 +771,7 @@ export async function loadExpiryTaskContext(
   }
   return {
     customerName: customerNameFromNotes(notes),
+    requestType: requestTypeFromNotes(notes),
     emailByAccount: customerEmailMapFromNotes(notes),
   };
 }
@@ -1068,6 +1069,7 @@ async function postAdminMessageSafely(
       {
         taskGid: job.asanaTaskGid,
         customerName: customerNameFromNotes(notes),
+        requestType: requestTypeFromNotes(notes),
         accounts: allSlots(job).map((slot, index) => ({
           account: signInName(slot),
           email: emails[index] || undefined,

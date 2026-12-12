@@ -6,6 +6,7 @@ import {
   postChannelMessage,
   updateChannelMessage,
   type AdminAccount,
+  type AdminRequestType,
   type ChannelResult,
   type SlackDmOptions,
 } from "@/lib/readonly-account/slack-dm";
@@ -46,7 +47,7 @@ export type AdminPostOutcome = "posted" | "already_posted" | "not_configured" | 
 // A failed post releases the claim, so the next delivery can try again.
 export async function postAdminAccountMessageOnce(
   store: SafPocStore,
-  input: { taskGid: string; customerName?: string; accounts: AdminAccount[] },
+  input: { taskGid: string; customerName?: string; requestType?: AdminRequestType | null; accounts: AdminAccount[] },
   options: { env?: NodeJS.ProcessEnv; slack?: SlackDmOptions } = {},
 ): Promise<AdminPostOutcome> {
   const channel = adminChannelId(options.env);
@@ -88,6 +89,7 @@ export async function updateAdminAccountMessage(
   const message = adminAccountMessage({
     taskGid,
     customerName: input.context?.customerName,
+    requestType: input.context?.requestType,
     accounts: record.accounts.map((entry) => ({
       account: entry.account,
       email: emails[entry.account.toLowerCase()] || undefined,

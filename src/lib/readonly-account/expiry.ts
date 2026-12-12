@@ -182,6 +182,7 @@ function isDue(record: ExpiryRecord, now: Date): boolean {
 // What the Asana task says about the request. Read at prompt time, never stored in DynamoDB.
 export type ExpiryTaskContext = {
   customerName?: string;
+  requestType?: "internal" | "customer" | "partner" | null;
   // Keyed by the lowercase sandbox account name.
   emailByAccount?: Record<string, string>;
 };
