@@ -374,15 +374,6 @@ export function otpPromptMessage(input: OtpPromptInput): SlackMessage {
             style: "danger",
             text: { type: "plain_text", text: "Deprovision" },
             value: otpDeprovisionValue(input.taskGid, input.index),
-            confirm: {
-              title: { type: "plain_text", text: "Deprovision this account?" },
-              text: {
-                type: "plain_text",
-                text: `Remove ${input.account} from SailPoint. Other accounts on this request will not be affected.`,
-              },
-              confirm: { type: "plain_text", text: "Deprovision" },
-              deny: { type: "plain_text", text: "Cancel" },
-            },
           },
         ],
       },

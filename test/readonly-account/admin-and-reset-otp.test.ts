@@ -132,7 +132,7 @@ describe("Reset OTP button and follow-up DM", () => {
     assert.ok(buttons.some((button) => button.action_id === "saf_outlook_draft"), "the draft button stays");
   });
 
-  it("builds a follow-up DM with customer name, account, email, Reset OTP, and Deprovision with confirm", () => {
+  it("builds a follow-up DM with customer name, account, email, Reset OTP, and Deprovision without confirm", () => {
     const message = otpPromptMessage({
       slackUserId: REQUESTER,
       taskGid: TASK,
@@ -149,7 +149,7 @@ describe("Reset OTP button and follow-up DM", () => {
     assert.equal(buttons[1]?.action_id, OTP_DEPROVISION_ACTION);
     assert.equal(buttons[1]?.value, `deprovision_account:${TASK}:1`);
     assert.equal((buttons[1]?.text as { text: string }).text, "Deprovision");
-    assert.ok(buttons[1]?.confirm, "deprovision has a confirmation dialog");
+    assert.equal(buttons[1]?.confirm, undefined, "deprovision has no confirmation dialog");
     const body = JSON.stringify(message.blocks);
     assert.match(body, /Acme/);
     assert.match(body, /brave\.otter3333@testmail\.identitysoon\.com/);
