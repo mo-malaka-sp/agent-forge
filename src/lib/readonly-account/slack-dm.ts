@@ -818,7 +818,18 @@ export async function slackDisplayName(slackUserId: string, options: SlackDmOpti
     return null;
   }
   const reply = await callWithRetry(token, "users.info", { user: slackUserId }, options);
-  return reply.ok && reply.userName ? reply.userName : null;
+  if (reply.ok && reply.userName) {
+    return reply.userName;
+  }
+  // Logs only the Slack error code. No user ID, name or token is written.
+  console.warn(
+    JSON.stringify({
+      timestamp: new Date().toISOString(),
+      kind: "slack-display-name",
+      error: reply.ok ? "no_display_name" : (reply.error ?? (reply.transient ? "transient" : "unknown_error")),
+    }),
+  );
+  return null;
 }
 
 function defaultSleep(ms: number): Promise<void> {
