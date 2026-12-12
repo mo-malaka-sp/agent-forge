@@ -77,6 +77,8 @@ type SlackReply = {
   retryAfterMs?: number;
   channel?: { id?: string };
   ts?: string;
+  // Set by users.info only. Holds the display name, never the token or the profile contents.
+  userName?: string;
 };
 
 // The submission message link, as Slack's permalink format gives it. The DM link is built from the
@@ -432,7 +434,8 @@ export type AdminAccountInput = {
   taskGid: string;
   customerName?: string;
   requestType?: AdminRequestType | null;
-  slackUserId?: string;
+  // The requester's Slack display name, shown for internal requests. Plain code text, never a mention.
+  requesterName?: string;
   accounts: AdminAccount[];
   // The last result, shown under the accounts (for example "Extended until ...").
   status?: string;
@@ -459,7 +462,11 @@ export function adminAccountMessage(input: AdminAccountInput): SlackMessage {
   const name = (input.customerName ?? "").trim();
   const header = `*SAF Test Drive${name ? ` for ${escapeSlack(name)}` : ""}*`;
   const typeLabel = adminRequestTypeLabel(input.requestType);
-  const internalUser = input.requestType === "internal" && input.slackUserId ? `<@${input.slackUserId}>` : "";
+  // The name is in a code span, not a mention, so the requester is not alerted.
+  const internalUser =
+    input.requestType === "internal" && input.requesterName
+      ? `\`@${escapeSlack(input.requesterName).replace(/`/g, "'")}\``
+      : "";
   const lines = input.accounts.map((entry) => {
     const owner = internalUser ? ` | User: ${internalUser}` : entry.email ? ` | Email: ${escapeSlack(entry.email)}` : "";
     return `Username: \`${entry.account}\`${owner}`;
@@ -780,17 +787,38 @@ async function callSlack(
   if (response.status >= 500) {
     return { ok: false, transient: true };
   }
-  let payload: { ok?: boolean; error?: string; channel?: { id?: string }; ts?: string } = {};
+  let payload: {
+    ok?: boolean;
+    error?: string;
+    channel?: { id?: string };
+    ts?: string;
+    user?: { real_name?: string; name?: string; profile?: { display_name?: string; real_name?: string } };
+  } = {};
   try {
     payload = (await response.json()) as typeof payload;
   } catch {
     return { ok: false, transient: true };
   }
   if (payload.ok === true) {
-    return { ok: true, channel: payload.channel, ts: payload.ts };
+    const user = payload.user;
+    const userName = (user?.profile?.display_name || user?.profile?.real_name || user?.real_name || user?.name || "")
+      .replace(/\s+/g, " ")
+      .trim();
+    return { ok: true, channel: payload.channel, ts: payload.ts, userName: userName || undefined };
   }
   // Only the error code is kept. The token and the message text never leave this module.
   return { ok: false, error: payload.error ?? "unknown_error" };
+}
+
+// The Slack display name for a member ID, read with users.info (needs the users:read scope).
+// Returns null when the lookup fails, so the admin message is still posted without a name.
+export async function slackDisplayName(slackUserId: string, options: SlackDmOptions = {}): Promise<string | null> {
+  const token = (options.token ?? process.env.SLACK_BOT_TOKEN ?? "").trim();
+  if (!token || !SLACK_USER_ID.test(slackUserId)) {
+    return null;
+  }
+  const reply = await callWithRetry(token, "users.info", { user: slackUserId }, options);
+  return reply.ok && reply.userName ? reply.userName : null;
 }
 
 function defaultSleep(ms: number): Promise<void> {

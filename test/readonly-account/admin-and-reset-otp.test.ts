@@ -38,6 +38,7 @@ import {
   parseResetOtpValue,
   RESET_OTP_ACTION,
   resetOtpValue,
+  slackDisplayName,
   testDriveDmMessage,
   type OtpPromptInput,
   type SlackMessage,
@@ -316,6 +317,28 @@ describe("Unactivated OTP follow-up sweep", () => {
 });
 
 describe("Admin channel message", () => {
+  it("shows an internal requester's name as code text, never as a mention", () => {
+    const message = adminAccountMessage({
+      taskGid: TASK,
+      requestType: "internal",
+      requesterName: "Mo Malaka",
+      accounts: [{ account: ACCOUNT_ONE }],
+      active: true,
+    });
+    const text = (message.blocks?.[0] as { text: { text: string } }).text.text;
+    assert.match(text, /User: `@Mo Malaka`/);
+    assert.doesNotMatch(text, /<@/);
+    assert.match(text, new RegExp(`^Username: \`${ACCOUNT_ONE.replace(/\./g, "\\.")}\``, "m"));
+  });
+
+  it("looks up the display name with users.info and returns null when the lookup fails", async () => {
+    const calls: Array<{ method: string; body: unknown }> = [];
+    const ok = fakeSlack([{ ok: true, user: { profile: { display_name: "Mo Malaka" } } }], calls);
+    assert.equal(await slackDisplayName(REQUESTER, ok), "Mo Malaka");
+    assert.equal(calls[0]?.method, "users.info");
+    const failed = fakeSlack([{ ok: false, error: "missing_scope" }]);
+    assert.equal(await slackDisplayName(REQUESTER, failed), null);
+  });
   it("shows name, type, emails, usernames, Asana link, with Extend and a confirmed Deprovision", () => {
     const message = adminAccountMessage({
       taskGid: TASK,

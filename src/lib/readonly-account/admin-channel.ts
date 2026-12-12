@@ -4,6 +4,7 @@ import { expiryKey, type ExpiryRecord, type ExpiryTaskContext } from "@/lib/read
 import {
   adminAccountMessage,
   postChannelMessage,
+  slackDisplayName,
   updateChannelMessage,
   type AdminAccount,
   type AdminRequestType,
@@ -18,7 +19,7 @@ export const ADMIN_MESSAGE_PREFIX = "READONLY_ADMIN_MSG#";
 const SLACK_USER_ID = /^[UW][A-Z0-9]{5,20}$/;
 const SLACK_CHANNEL_ID = /^[CG][A-Z0-9]{2,20}$/;
 
-export type AdminMessageRef = { channel: string; ts?: string };
+export type AdminMessageRef = { channel: string; ts?: string; requesterName?: string };
 
 export function adminMessageKey(taskGid: string): string {
   return `${ADMIN_MESSAGE_PREFIX}${taskGid}`;
@@ -44,7 +45,8 @@ export function isAdminSlackUser(userId: string, env: NodeJS.ProcessEnv = proces
 export type AdminPostOutcome = "posted" | "already_posted" | "not_configured" | "failed";
 
 // Posts the task's admin message once. The create claim stops two deliveries from posting twice.
-// A failed post releases the claim, so the next delivery can try again.
+// A failed post releases the claim, so the next delivery can try again. For internal requests the
+// requester's display name is looked up once and kept on the message reference for later updates.
 export async function postAdminAccountMessageOnce(
   store: SafPocStore,
   input: {
@@ -65,13 +67,21 @@ export async function postAdminAccountMessageOnce(
   if (!claimed) {
     return "already_posted";
   }
-  const message = adminAccountMessage({ ...input, active: true });
+  const requesterName =
+    input.requestType === "internal" && input.slackUserId
+      ? ((await slackDisplayName(input.slackUserId, options.slack)) ?? undefined)
+      : undefined;
+  const message = adminAccountMessage({ ...input, requesterName, active: true });
   const posted: ChannelResult = await postChannelMessage({ channel, ...message }, options.slack);
   if (posted.status !== "sent" || !posted.ts) {
     await store.delete(key);
     return "failed";
   }
-  await store.put<AdminMessageRef>(key, { channel, ts: posted.ts });
+  await store.put<AdminMessageRef>(key, {
+    channel,
+    ts: posted.ts,
+    ...(requesterName ? { requesterName } : {}),
+  });
   return "posted";
 }
 
@@ -96,7 +106,7 @@ export async function updateAdminAccountMessage(
     taskGid,
     customerName: input.context?.customerName,
     requestType: input.context?.requestType,
-    slackUserId: record.slackUserId,
+    requesterName: ref.requesterName,
     accounts: record.accounts.map((entry) => ({
       account: entry.account,
       email: emails[entry.account.toLowerCase()] || undefined,
