@@ -424,18 +424,25 @@ describe("Posting the admin message", () => {
 
 describe("Refreshing the one-time code", () => {
   const idle = { inspect: async () => ({ codeIssuedAt: null, passwordSetAt: null }) };
+  async function recordPrompted(store: SafPocStore) {
+    await recordTwoAccounts(store);
+    const saved = (await store.get<ExpiryRecord>(expiryKey(TASK)))!;
+    await store.put<ExpiryRecord>(expiryKey(TASK), {
+      ...saved,
+      accounts: saved.accounts.map((a) => ({ ...a, otpPromptedAt: CREATED })),
+    });
+  }
   const refresh = async () => ({
     message: testDriveDmMessage({
       slackUserId: REQUESTER,
       tenantLink: "https://example.test",
       account: { account: ACCOUNT_ONE, code: "654321" },
-      resetOtp: { taskGid: TASK, index: 0 },
     }),
   });
 
   it("issues a new code only for the requester", async () => {
     const store = memorySafStore();
-    await recordTwoAccounts(store);
+    await recordPrompted(store);
     const other = await refreshResetOtp(store, { taskGid: TASK, index: 0, userId: OTHER }, { ...idle, refresh });
     assert.equal(other.ok, false);
     const mine = await refreshResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER }, { ...idle, refresh });
@@ -444,7 +451,7 @@ describe("Refreshing the one-time code", () => {
 
   it("refuses an account that is not on the request and a request already removed", async () => {
     const store = memorySafStore();
-    await recordTwoAccounts(store);
+    await recordPrompted(store);
     const missing = await refreshResetOtp(store, { taskGid: TASK, index: 2, userId: REQUESTER }, { ...idle, refresh });
     assert.equal(missing.ok, false);
     const record = store.rows.get(expiryKey(TASK)) as ExpiryRecord;
@@ -455,7 +462,7 @@ describe("Refreshing the one-time code", () => {
 
   it("caps the number of resets per hour and never calls SailPoint past the cap", async () => {
     const store = memorySafStore();
-    await recordTwoAccounts(store);
+    await recordPrompted(store);
     let calls = 0;
     const counting = async () => {
       calls += 1;
@@ -463,20 +470,23 @@ describe("Refreshing the one-time code", () => {
     };
     const now = new Date(CREATED);
     for (let attempt = 0; attempt < RESET_OTP_LIMIT; attempt += 1) {
+      await recordPrompted(store);
       assert.equal((await refreshResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER }, { now, ...idle, refresh: counting })).ok, true);
     }
+    await recordPrompted(store);
     const blocked = await refreshResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER }, { now, ...idle, refresh: counting });
     assert.equal(blocked.ok, false);
     assert.equal(calls, RESET_OTP_LIMIT);
 
     const later = new Date(now.getTime() + RESET_OTP_WINDOW_MS + 1);
+    await recordPrompted(store);
     assert.equal((await refreshResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER }, { now: later, ...idle, refresh: counting })).ok, true);
     assert.ok(store.rows.has(resetOtpKey(TASK)));
   });
 
   it("reports a SailPoint failure without showing its text", async () => {
     const store = memorySafStore();
-    await recordTwoAccounts(store);
+    await recordPrompted(store);
     const outcome = await refreshResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER }, {
       ...idle,
       refresh: async () => {
@@ -494,7 +504,7 @@ describe("Refreshing the one-time code", () => {
 
   it("tells the requester the code is still valid until it expires, and issues nothing", async () => {
     const store = memorySafStore();
-    await recordTwoAccounts(store);
+    await recordPrompted(store);
     let issued = 0;
     const outcome = await refreshResetOtp(
       store,
@@ -516,7 +526,7 @@ describe("Refreshing the one-time code", () => {
 
   it("issues a new code once the current one has expired", async () => {
     const store = memorySafStore();
-    await recordTwoAccounts(store);
+    await recordPrompted(store);
     let issued = 0;
     const outcome = await refreshResetOtp(
       store,
@@ -536,7 +546,7 @@ describe("Refreshing the one-time code", () => {
 
   it("refuses when the customer has already set a password, even after expiry", async () => {
     const store = memorySafStore();
-    await recordTwoAccounts(store);
+    await recordPrompted(store);
     let issued = 0;
     const outcome = await refreshResetOtp(
       store,
@@ -557,7 +567,7 @@ describe("Refreshing the one-time code", () => {
 
   it("reports a failed SailPoint check without issuing a code", async () => {
     const store = memorySafStore();
-    await recordTwoAccounts(store);
+    await recordPrompted(store);
     let issued = 0;
     const outcome = await refreshResetOtp(
       store,
@@ -575,6 +585,16 @@ describe("Refreshing the one-time code", () => {
     assert.equal(outcome.ok, false);
     assert.doesNotMatch(outcome.ok ? "" : outcome.message, /secret check detail/);
     assert.equal(issued, 0);
+  });
+
+  it("can only be clicked once per follow-up DM", async () => {
+    const store = memorySafStore();
+    await recordPrompted(store);
+    const first = await refreshResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER }, { ...idle, refresh });
+    assert.equal(first.ok, true);
+    const second = await refreshResetOtp(store, { taskGid: TASK, index: 0, userId: REQUESTER }, { ...idle, refresh });
+    assert.equal(second.ok, false);
+    assert.match(second.ok ? "" : second.message, /already used/);
   });
 });
 

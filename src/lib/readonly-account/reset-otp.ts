@@ -52,9 +52,11 @@ export function resetOtpKey(taskGid: string): string {
   return `${RESET_OTP_PREFIX}${taskGid}`;
 }
 
-// The time the current code stops working, in SailPoint's own duration.
-export function codeValidUntil(codeIssuedAt: string): number {
-  return Date.parse(codeIssuedAt) + DIGIT_TOKEN_DURATION_MINUTES * 60 * 1000;
+// The time the current code stops working. In test mode (READONLY_OTP_CHECK_MINUTES < 60),
+// uses the shorter test delay so clicking Reset OTP on a test follow-up DM is not blocked.
+export function codeValidUntil(codeIssuedAt: string, env: NodeJS.ProcessEnv = process.env): number {
+  const durationMs = Math.min(DIGIT_TOKEN_DURATION_MINUTES * 60 * 1000, otpCheckDelayMs(env));
+  return Date.parse(codeIssuedAt) + durationMs;
 }
 
 function utcTime(epochMs: number): string {
@@ -64,7 +66,7 @@ function utcTime(epochMs: number): string {
 export async function refreshResetOtp(
   store: SafPocStore,
   input: ResetOtpInput,
-  options: { now?: Date; inspect: ResetOtpInspect; refresh: ResetOtpRefresh },
+  options: { now?: Date; env?: NodeJS.ProcessEnv; inspect: ResetOtpInspect; refresh: ResetOtpRefresh },
 ): Promise<ResetOtpResult> {
   const now = options.now ?? new Date();
   const record = await store.get<ExpiryRecord>(expiryKey(input.taskGid));
@@ -77,11 +79,15 @@ export async function refreshResetOtp(
   if (record.removedAt) {
     return { ok: false, message: "These Test Drive accounts were already removed." };
   }
-  if (!record.accounts[input.index]) {
+  const targetAccount = record.accounts[input.index];
+  if (!targetAccount) {
     return { ok: false, message: "This account was not found on the request." };
   }
-  if (record.accounts[input.index]?.removedAt) {
+  if (targetAccount.removedAt) {
     return { ok: false, message: "This Test Drive account was already removed." };
+  }
+  if (!targetAccount.otpPromptedAt) {
+    return { ok: false, message: "Reset OTP was already used for this follow-up." };
   }
 
   let state: ResetOtpState;
@@ -101,10 +107,10 @@ export async function refreshResetOtp(
   if (state.passwordSetAt) {
     return { ok: false, message: "This customer has already set a password, so a new code is not needed." };
   }
-  if (state.codeIssuedAt && now.getTime() < codeValidUntil(state.codeIssuedAt)) {
+  if (state.codeIssuedAt && now.getTime() < codeValidUntil(state.codeIssuedAt, options.env)) {
     return {
       ok: false,
-      message: `The current code is still valid until ${utcTime(codeValidUntil(state.codeIssuedAt))}. Reset OTP works after it expires.`,
+      message: `The current code is still valid until ${utcTime(codeValidUntil(state.codeIssuedAt, options.env))}. Reset OTP works after it expires.`,
     };
   }
 

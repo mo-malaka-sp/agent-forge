@@ -161,6 +161,11 @@ async function POSTUnscoped(request: Request): Promise<Response> {
     return new Response(null, { status: 200 });
   }
   if (actionId === RESET_OTP_ACTION) {
+    const original = payload.message;
+    if (original?.text && original.blocks) {
+      // Remove the buttons immediately so Reset OTP can only be clicked once.
+      await replyToResponseUrl(responseUrl, withoutButtons(original, "Issuing a new one-time code…"), true);
+    }
     after(() => resetOtpFromDm(value, userId, responseUrl));
     return new Response(null, { status: 200 });
   }
