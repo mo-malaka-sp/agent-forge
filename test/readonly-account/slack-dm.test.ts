@@ -287,6 +287,10 @@ describe("Test Drive DM message", () => {
         "3. Enter the one-time code. You will be prompted to set your own password.",
         "4. Once your password is changed, sign in to the Test Drive using your new credentials: https://company26548-poc.identitynow-demo.com",
         "",
+        "Important:",
+        "- These credentials are assigned to you individually. Please do not share them with anyone else.",
+        "- This evaluation account is active for 10 business days and will be deprovisioned once the evaluation period ends.",
+        "",
         "We're glad to have you on board and look forward to your feedback!",
         "",
         "Enjoy the drive,",
@@ -378,7 +382,8 @@ describe("Test Drive DM message", () => {
     const message = testDriveDmMessage({ ...DM, internal: true });
     assert.equal(message.blocks, undefined);
     assert.match(message.text, /personal Test Drive credentials/);
-    assert.match(message.text, /do not expire/);
+    assert.match(message.text, /do not share/);
+    assert.match(message.text, /expire after 90 days/);
     assert.match(message.text, /Username: `jade\.ortiz@testmail\.identitysoon\.com`/);
     assert.match(message.text, /One-time code: `261856` \(valid for 72 hours\)/);
     assert.doesNotMatch(message.text, /```/);
@@ -397,6 +402,40 @@ describe("Test Drive DM message", () => {
 });
 
 describe("Expiry prompt", () => {
+  it("omits Extend when self-service cap is reached and warns on the final reminder", () => {
+    const message = expiryPromptMessage({
+      slackUserId: "U0AUACHKTDF",
+      taskGid: "1214567890123456",
+      accounts: [{ account: "bold.quokka7344", email: "buyer@acme.example" }],
+      customerName: "Acme Corp",
+      canExtend: false,
+      reminderNumber: 3,
+      maxReminders: 3,
+    });
+    const blocks = (message.blocks ?? []) as Array<{ type: string; elements?: Array<{ action_id?: string; text?: string }> }>;
+    const actions = blocks.find((block) => block.type === "actions")?.elements ?? [];
+    assert.equal(actions.length, 1);
+    assert.equal(actions[0]?.action_id, "saf_expiry_deprovision");
+    const contexts = blocks
+      .filter((block) => block.type === "context")
+      .map((block) => block.elements?.[0]?.text ?? "")
+      .join("\n");
+    assert.match(contexts, /Maximum of 2 self-service extensions reached/);
+    assert.match(contexts, /Final reminder \(3 of 3\)/);
+  });
+
+  it("shows 90 days and Extend 90 days for internal employee expiry prompts", () => {
+    const message = expiryPromptMessage({
+      slackUserId: "U0AUACHKTDF",
+      taskGid: "1214567890123456",
+      accounts: [{ account: "bold.quokka7344" }],
+      accountType: "internal",
+    });
+    assert.match(message.text, /reached 90 days/);
+    const blocks = (message.blocks ?? []) as Array<{ type: string; elements?: Array<{ text?: { text?: string } }> }>;
+    const actions = blocks.find((block) => block.type === "actions")?.elements ?? [];
+    assert.equal(actions[0]?.text?.text, "Extend 90 days");
+  });
   it("offers Extend and Deprovision buttons that carry the task id", () => {
     const message = expiryPromptMessage({
       slackUserId: "U0AUACHKTDF",

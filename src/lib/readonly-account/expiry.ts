@@ -3,36 +3,71 @@ import type { SafPocStore } from "@/lib/saf-poc/storage";
 import {
   escapeSlack,
   expiryAnswerMessage,
+  expiryPromptMessage,
+  otpPromptMessage,
   sendExpiryPromptDm,
   type DmResult,
   type SlackDmOptions,
+  type SlackMessage,
 } from "@/lib/readonly-account/slack-dm";
 
-// Test Drive accounts expire 10 business days after they are created. The requester is asked
-// to extend (another 10 business days) or deprovision. Nothing is removed without an answer.
+// External Test Drive accounts expire after 10 business days; internal employee accounts expire
+// after 90 calendar days. The requester is asked to extend (up to 2 self-service extensions;
+// further extensions require an allowlisted admin) or deprovision. Unanswered prompts repeat daily
+// up to 3 reminders, after which the account is automatically deprovisioned on the next sweep.
 export const EXPIRY_PREFIX = "READONLY_EXPIRY#";
 export const EXPIRY_BUSINESS_DAYS = 10;
+export const INTERNAL_EXPIRY_DAYS = 90;
+export const MAX_SELF_SERVICE_EXTENSIONS = 2;
+export const MAX_UNANSWERED_EXPIRY_PROMPTS = 3;
 export const EXPIRY_PROMPT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
+export type ExpiryAccountType = "external" | "internal";
+
 // Testing only. When READONLY_EXPIRY_TEST_MINUTES is a positive number, accounts expire that many
-// minutes after they are created (or extended) instead of after 10 business days. Remove the
-// variable to go back to 10 business days.
+// minutes after they are created (or extended) instead of 10 business days / 90 calendar days.
+// Remove the variable to return to production lifetimes.
 export function expiryTestMinutes(env: NodeJS.ProcessEnv = process.env): number | null {
   const minutes = Number(env.READONLY_EXPIRY_TEST_MINUTES?.trim());
   return Number.isFinite(minutes) && minutes > 0 ? minutes : null;
 }
 
-export function nextExpiry(from: Date, env: NodeJS.ProcessEnv = process.env): Date {
+export function nextExpiry(
+  from: Date,
+  env: NodeJS.ProcessEnv = process.env,
+  accountType: ExpiryAccountType = "external",
+): Date {
   const testMinutes = expiryTestMinutes(env);
   if (testMinutes !== null) {
     return new Date(from.getTime() + testMinutes * 60 * 1000);
   }
+  if (accountType === "internal") {
+    return new Date(from.getTime() + INTERNAL_EXPIRY_DAYS * 24 * 60 * 60 * 1000);
+  }
   return addBusinessDays(from, EXPIRY_BUSINESS_DAYS);
 }
 
-function extensionLabel(env: NodeJS.ProcessEnv = process.env): string {
+function extensionLabel(
+  env: NodeJS.ProcessEnv = process.env,
+  accountType: ExpiryAccountType = "external",
+): string {
   const testMinutes = expiryTestMinutes(env);
-  return testMinutes !== null ? `${testMinutes} minutes (test mode)` : `${EXPIRY_BUSINESS_DAYS} business days`;
+  if (testMinutes !== null) {
+    return `${testMinutes} minutes (test mode)`;
+  }
+  return accountType === "internal" ? `${INTERNAL_EXPIRY_DAYS} days` : `${EXPIRY_BUSINESS_DAYS} business days`;
+}
+
+export function canRequesterExtend(record: Pick<ExpiryRecord, "extensionCount">): boolean {
+  return (record.extensionCount ?? 0) < MAX_SELF_SERVICE_EXTENSIONS;
+}
+
+function maxExtensionsMessage(accountType: ExpiryAccountType = "external"): string {
+  const totalWindow =
+    accountType === "internal"
+      ? `${INTERNAL_EXPIRY_DAYS * (MAX_SELF_SERVICE_EXTENSIONS + 1)} days`
+      : `${EXPIRY_BUSINESS_DAYS * (MAX_SELF_SERVICE_EXTENSIONS + 1)} business days`;
+  return `This account has reached the maximum of ${MAX_SELF_SERVICE_EXTENSIONS} self-service extensions (${totalWindow}). Ask an admin in #help-test-drive-admin to approve another extension or deprovision it.`;
 }
 
 export type ExpiryAccount = {
@@ -60,27 +95,33 @@ export type ExpiryRecord = {
   slackUserId: string;
   createdAt: string;
   accounts: ExpiryAccount[];
-  // Internal employee credentials do not expire on the 10-business-day schedule.
+  // External accounts expire after 10 business days; internal accounts expire after 90 calendar days.
+  accountType?: ExpiryAccountType;
+  // Deprecated legacy field from before 90-day internal expiry; retained only for reading old records.
   neverExpires?: boolean;
+  // Number of completed extensions on this request. Self-service caps at MAX_SELF_SERVICE_EXTENSIONS.
+  extensionCount?: number;
   promptedAt?: string;
+  // Number of unanswered daily reminders sent in the current expiry cycle (auto-deprovisions after 3).
+  promptCount?: number;
   removedAt?: string;
-  // The requester's answer, saved by the button click and carried out by the scheduled tick.
+  // The requester's, admin's, or system's answer, saved and carried out by the scheduled tick.
   answer?: PendingAnswer;
 };
 
-// A requester's answer that has not been carried out yet. The Slack click only saves it, because
-// removing accounts can take longer than Slack allows for a response.
+// An answer that has not been carried out yet. The Slack click (or grace-period sweep) only saves
+// it, because removing accounts can take longer than Slack allows for a response. Customer emails
+// are never stored here; any retry prompt is rebuilt dynamically from the Asana task.
 export type PendingAnswer = {
   action: ExpiryAction;
   requestedAt: string;
   // When set, deprovision applies only to this account index rather than the whole task.
   accountIndex?: number;
-  // Who answered. A requester answer replies in the DM; an admin answer updates the admin channel message.
+  // Who answered. "requester" replies in DM; "admin" updates the admin channel; "system" notifies both.
   source?: AnswerSource;
-  // The Slack user who clicked, kept for the audit log.
+  // The Slack user (or "system:auto-deprovision") who triggered the action, kept for the audit log.
   actorId?: string;
   responseUrl?: string;
-  prompt?: { text: string; blocks: unknown[] };
   startedAt?: string;
   attempts: number;
   // Accounts whose DELETE has already been sent; later ticks check existence only.
@@ -94,8 +135,8 @@ export type PendingAnswer = {
 
 export type ExpiryAction = "extend" | "deprovision";
 
-// "requester" is the Sales rep who got the DM. "admin" is an allowlisted admin in the admin channel.
-export type AnswerSource = "requester" | "admin";
+// "requester" is the rep who got the DM. "admin" is an allowlisted admin. "system" is auto-deprovision.
+export type AnswerSource = "requester" | "admin" | "system";
 
 export function expiryKey(taskGid: string): string {
   return `${EXPIRY_PREFIX}${taskGid}`;
@@ -133,26 +174,30 @@ export async function recordTestDriveAccounts(
     taskGid: string;
     slackUserId: string;
     createdAt: string;
+    accountType?: ExpiryAccountType;
     neverExpires?: boolean;
     accounts: Array<{ account: string; signInName: string; identityId: string | null; codeIssuedAt?: string }>;
   },
 ): Promise<void> {
   const key = expiryKey(input.taskGid);
+  const accountType: ExpiryAccountType = input.accountType ?? (input.neverExpires ? "internal" : "external");
   const existing = await store.get<ExpiryRecord>(key);
   if (existing && sameAccounts(existing.accounts, input.accounts)) {
+    const { neverExpires: _legacy, ...existingRest } = existing;
+    void _legacy;
     await store.put<ExpiryRecord>(key, {
-      ...existing,
+      ...existingRest,
       slackUserId: input.slackUserId,
-      ...(input.neverExpires ? { neverExpires: true } : {}),
+      ...(accountType === "internal" ? { accountType } : {}),
     });
     return;
   }
-  const expiresAt = nextExpiry(new Date(input.createdAt)).toISOString();
+  const expiresAt = nextExpiry(new Date(input.createdAt), process.env, accountType).toISOString();
   await store.put<ExpiryRecord>(key, {
     taskGid: input.taskGid,
     slackUserId: input.slackUserId,
     createdAt: input.createdAt,
-    ...(input.neverExpires ? { neverExpires: true } : {}),
+    ...(accountType === "internal" ? { accountType } : {}),
     accounts: input.accounts.map((entry) => ({
       account: entry.account,
       signInName: entry.signInName,
@@ -164,10 +209,10 @@ export async function recordTestDriveAccounts(
 }
 
 function isDue(record: ExpiryRecord, now: Date): boolean {
-  if (record.removedAt || record.neverExpires) {
+  if (record.removedAt || record.answer) {
     return false;
   }
-  const due = record.accounts.some((entry) => Date.parse(entry.expiresAt) <= now.getTime());
+  const due = record.accounts.some((entry) => !entry.removedAt && Date.parse(entry.expiresAt) <= now.getTime());
   if (!due) {
     return false;
   }
@@ -235,18 +280,53 @@ export async function sweepTestDriveExpiries(
     sendPrompt?: typeof sendExpiryPromptDm;
     loadTaskContext?: (taskGid: string) => Promise<ExpiryTaskContext | null>;
   } = {},
-): Promise<{ checked: number; prompted: number; failed: number }> {
+): Promise<{ checked: number; prompted: number; autoDeprovisioned: number; failed: number }> {
   const now = options.now ?? new Date();
   const send = options.sendPrompt ?? sendExpiryPromptDm;
   const documents = await store.list<ExpiryRecord>(EXPIRY_PREFIX);
   let prompted = 0;
+  let autoDeprovisioned = 0;
   let failed = 0;
   for (const document of documents) {
     const record = document.value;
     if (!record || !isDue(record, now)) {
       continue;
     }
+    const priorPrompts = record.promptCount ?? 0;
+    if (priorPrompts >= MAX_UNANSWERED_EXPIRY_PROMPTS) {
+      let queued = false;
+      await updateExpiryRecord(store, record.taskGid, (latest) => {
+        if (latest.removedAt || latest.answer) {
+          return latest;
+        }
+        queued = true;
+        return {
+          ...latest,
+          answer: {
+            action: "deprovision",
+            requestedAt: now.toISOString(),
+            source: "system",
+            actorId: "system:auto-deprovision",
+            attempts: 0,
+          },
+        };
+      });
+      if (queued) {
+        autoDeprovisioned += 1;
+        console.log(
+          JSON.stringify({
+            timestamp: now.toISOString(),
+            taskGid: record.taskGid,
+            kind: "expiry-auto-deprovision-queued",
+            promptCount: priorPrompts,
+          }),
+        );
+      }
+      continue;
+    }
+    const nextPromptCount = priorPrompts + 1;
     const context = await loadContext(options.loadTaskContext, record.taskGid);
+    const activeAccounts = record.accounts.filter((entry) => !entry.removedAt);
     let result: DmResult;
     try {
       result = await send(
@@ -254,7 +334,11 @@ export async function sweepTestDriveExpiries(
           slackUserId: record.slackUserId,
           taskGid: record.taskGid,
           customerName: context?.customerName,
-          accounts: record.accounts.map((entry) => ({
+          accountType: record.accountType,
+          canExtend: canRequesterExtend(record),
+          reminderNumber: nextPromptCount,
+          maxReminders: MAX_UNANSWERED_EXPIRY_PROMPTS,
+          accounts: activeAccounts.map((entry) => ({
             account: entry.account,
             email: context?.emailByAccount?.[entry.account.toLowerCase()],
           })),
@@ -270,17 +354,22 @@ export async function sweepTestDriveExpiries(
         timestamp: now.toISOString(),
         taskGid: record.taskGid,
         kind: "expiry-prompt",
+        reminderNumber: nextPromptCount,
         deliveryStatus: result.status,
       }),
     );
     if (result.status === "sent") {
       prompted += 1;
-      await updateExpiryRecord(store, record.taskGid, (latest) => ({ ...latest, promptedAt: now.toISOString() }));
+      await updateExpiryRecord(store, record.taskGid, (latest) => ({
+        ...latest,
+        promptedAt: now.toISOString(),
+        promptCount: nextPromptCount,
+      }));
     } else {
       failed += 1;
     }
   }
-  return { checked: documents.length, prompted, failed };
+  return { checked: documents.length, prompted, autoDeprovisioned, failed };
 }
 
 export function parseExpiryAction(value: string): { action: ExpiryAction; taskGid: string } | null {
@@ -303,19 +392,69 @@ function quotedList(names: string[]): string {
 
 // The requester's removal message. The customer name and emails come from the Asana task at answer time,
 // never from DynamoDB. An account with no known email is named by its username instead.
-function removedMessage(removed: string[], context: ExpiryTaskContext | null | undefined): string {
+function removedMessage(
+  removed: string[],
+  context: ExpiryTaskContext | null | undefined,
+  source: AnswerSource = "requester",
+): string {
   const people = removed.map((account) => context?.emailByAccount?.[account.toLowerCase()] ?? account);
   const name = context?.customerName?.trim();
   const forName = name ? ` for ${escapeSlack(name)}` : "";
+  if (source === "system") {
+    return `Expired SAF Test Drive accounts${forName} were automatically de-provisioned after ${MAX_UNANSWERED_EXPIRY_PROMPTS} unanswered reminders for the following users ${people
+      .map(escapeSlack)
+      .join(", ")}`;
+  }
   return `SAF Test Drive accounts${forName} have been de-provisioned for the following users ${people
     .map(escapeSlack)
     .join(", ")}`;
 }
 
-// Applies the requester's answer. Only the Slack user the record was sent to may answer.
+// Rebuilds the retry prompt dynamically from Asana context so customer emails are never stored in DynamoDB.
+function rebuildRetryPrompt(
+  record: ExpiryRecord,
+  claimed: PendingAnswer,
+  context: ExpiryTaskContext | null,
+): SlackMessage {
+  const emails = context?.emailByAccount ?? {};
+  if (claimed.accountIndex !== undefined) {
+    const entry = record.accounts[claimed.accountIndex];
+    return otpPromptMessage({
+      slackUserId: record.slackUserId,
+      taskGid: record.taskGid,
+      index: claimed.accountIndex,
+      account: entry?.account ?? "",
+      email: entry ? emails[entry.account.toLowerCase()] : undefined,
+      customerName: context?.customerName,
+    });
+  }
+  const activeAccounts = record.accounts.filter((entry) => !entry.removedAt);
+  return expiryPromptMessage({
+    slackUserId: record.slackUserId,
+    taskGid: record.taskGid,
+    customerName: context?.customerName,
+    accountType: record.accountType,
+    canExtend: canRequesterExtend(record),
+    reminderNumber: record.promptCount,
+    maxReminders: record.promptCount ? MAX_UNANSWERED_EXPIRY_PROMPTS : undefined,
+    accounts: activeAccounts.map((entry) => ({
+      account: entry.account,
+      email: emails[entry.account.toLowerCase()],
+    })),
+  });
+}
+
+// Applies an answer. Requester answers verify ownership and enforce the self-service extension cap;
+// admin answers allow extending past the cap; system answers execute grace-period auto-deprovision.
 export async function decideTestDriveExpiry(
   store: SafPocStore,
-  input: { taskGid: string; userId: string; action: ExpiryAction; accountIndex?: number },
+  input: {
+    taskGid: string;
+    userId: string;
+    action: ExpiryAction;
+    accountIndex?: number;
+    source?: AnswerSource;
+  },
   options: {
     now?: Date;
     // Removes the account and identity from the tenant, or checks existence when checkOnly is true.
@@ -330,24 +469,32 @@ export async function decideTestDriveExpiry(
   if (!record) {
     return { ok: false, message: "This Test Drive request was not found." };
   }
-  if (record.slackUserId !== input.userId) {
+  const source: AnswerSource = input.source ?? "requester";
+  if (source === "requester" && record.slackUserId !== input.userId) {
     return { ok: false, message: "Only the requester can answer this request." };
   }
   if (record.removedAt) {
     return { ok: true, message: "These Test Drive accounts were already removed." };
   }
+  const accountType: ExpiryAccountType = record.accountType ?? "external";
   if (input.action === "extend") {
-    const expiresAt = nextExpiry(now).toISOString();
-    // Leave promptedAt out rather than set it to undefined: DynamoDB rejects undefined values.
-    const { promptedAt: _prompted, ...rest } = record;
+    if (source === "requester" && !canRequesterExtend(record)) {
+      return { ok: false, message: maxExtensionsMessage(accountType) };
+    }
+    const expiresAt = nextExpiry(now, process.env, accountType).toISOString();
+    // Leave promptedAt and promptCount out rather than set them to undefined: DynamoDB rejects undefined.
+    const { promptedAt: _prompted, promptCount: _promptCount, ...rest } = record;
     void _prompted;
+    void _promptCount;
+    const extensionCount = (record.extensionCount ?? 0) + 1;
     await store.put<ExpiryRecord>(key, {
       ...rest,
+      extensionCount,
       accounts: record.accounts.map((entry) => ({ ...entry, expiresAt })),
     });
     return {
       ok: true,
-      message: `Extended for ${extensionLabel()}, until ${expiresAt.slice(0, 10)}. We will ask again when it expires.`,
+      message: `Extended for ${extensionLabel(process.env, accountType)}, until ${expiresAt.slice(0, 10)}. We will ask again when it expires.`,
     };
   }
   const singleIndex = input.accountIndex;
@@ -429,7 +576,7 @@ export async function decideTestDriveExpiry(
   const note = missing.length > 0 ? `. Could not find ${quotedList(missing)} in SailPoint.` : "";
   return {
     ok: true,
-    message: `${removedMessage(removed, options.context)}${note}`,
+    message: `${removedMessage(removed, options.context, source)}${note}`,
   };
 }
 
@@ -458,7 +605,6 @@ export async function requestTestDriveAnswer(
     accountIndex?: number;
     source?: AnswerSource;
     responseUrl?: string;
-    prompt?: PendingAnswer["prompt"];
   },
   now: Date = new Date(),
 ): Promise<ExpiryDecisionResult> {
@@ -473,6 +619,9 @@ export async function requestTestDriveAnswer(
   }
   if (record.removedAt) {
     return { ok: false, message: "These Test Drive accounts were already removed." };
+  }
+  if (source === "requester" && input.action === "extend" && !canRequesterExtend(record)) {
+    return { ok: false, message: maxExtensionsMessage(record.accountType ?? "external") };
   }
   if (input.accountIndex !== undefined) {
     const target = record.accounts[input.accountIndex];
@@ -492,9 +641,8 @@ export async function requestTestDriveAnswer(
     attempts: 0,
     // DynamoDB rejects undefined, so optional fields are left out rather than set to undefined.
     ...(input.accountIndex !== undefined ? { accountIndex: input.accountIndex } : {}),
-    ...(source === "admin" ? { source, actorId: input.userId } : {}),
+    ...(source !== "requester" ? { source, actorId: input.userId } : {}),
     ...(input.responseUrl ? { responseUrl: input.responseUrl } : {}),
-    ...(input.prompt ? { prompt: input.prompt } : {}),
   };
   await store.put<ExpiryRecord>(key, { ...record, answer });
   return {
@@ -512,8 +660,9 @@ export async function finishTestDriveAnswers(
     deprovision: (entry: ExpiryAccount, opts?: { checkOnly?: boolean }) => Promise<DeprovisionOutcome | void>;
     loadTaskContext?: (taskGid: string) => Promise<ExpiryTaskContext | null>;
     reply: AnswerReply;
-    // Shows an admin answer's result on the admin channel message. Admin answers never use the
-    // response_url, because replacing that message would remove the admin details.
+    // Direct-messages the requester when the system automatically deprovisions an unanswered account.
+    notifyRequester?: (slackUserId: string, message: SlackMessage) => Promise<unknown>;
+    // Shows an admin or system answer's result on the admin channel message.
     adminReply?: (taskGid: string, result: ExpiryDecisionResult) => Promise<void>;
     maxPerTick?: number;
   },
@@ -546,8 +695,16 @@ export async function finishTestDriveAnswers(
     };
     await store.put<ExpiryRecord>(key, { ...record, answer: claimed });
 
-    const context =
-      claimed.action === "deprovision" ? await loadContext(options.loadTaskContext, record.taskGid) : null;
+    let context: ExpiryTaskContext | null | undefined;
+    const ensureContext = async () => {
+      if (context === undefined) {
+        context = await loadContext(options.loadTaskContext, record.taskGid);
+      }
+      return context;
+    };
+    if (claimed.action === "deprovision") {
+      await ensureContext();
+    }
     let result: ExpiryDecisionResult;
     const timedOut =
       claimed.action === "deprovision" &&
@@ -568,6 +725,7 @@ export async function finishTestDriveAnswers(
             taskGid: record.taskGid,
             userId: record.slackUserId,
             action: claimed.action,
+            source: claimed.source ?? "requester",
             ...(claimed.accountIndex !== undefined ? { accountIndex: claimed.accountIndex } : {}),
           },
           { now, deprovision: options.deprovision, context },
@@ -621,7 +779,28 @@ export async function finishTestDriveAnswers(
       }),
     );
 
-    if (claimed.source === "admin") {
+    if (claimed.source === "admin" || claimed.source === "system") {
+      if (claimed.source === "system" && result.ok) {
+        try {
+          await options.notifyRequester?.(
+            record.slackUserId,
+            expiryAnswerMessage({
+              slackUserId: record.slackUserId,
+              accounts: record.accounts.map((entry) => entry.account),
+              message: result.message,
+            }),
+          );
+        } catch (error) {
+          console.error(
+            JSON.stringify({
+              timestamp: now.toISOString(),
+              kind: "expiry-system-notify",
+              taskGid: record.taskGid,
+              error: error instanceof Error ? error.message : "unknown_error",
+            }),
+          );
+        }
+      }
       try {
         await options.adminReply?.(record.taskGid, result);
       } catch (error) {
@@ -654,10 +833,10 @@ export async function finishTestDriveAnswers(
       );
       finished += 1;
     } else {
-      // A failed answer puts the prompt back, with its buttons, so the requester can retry.
-      if (claimed.prompt) {
-        await options.reply(claimed.responseUrl, claimed.prompt, true);
-      }
+      // Rebuild the retry prompt dynamically from Asana context so customer emails never touch DynamoDB.
+      const retryContext = await ensureContext();
+      const restored = rebuildRetryPrompt(rest, claimed, retryContext);
+      await options.reply(claimed.responseUrl, restored, true);
       await options.reply(claimed.responseUrl, { text: result.message }, false);
       failed += 1;
     }

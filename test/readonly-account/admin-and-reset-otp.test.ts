@@ -329,6 +329,8 @@ describe("Admin channel message", () => {
     assert.match(text, /User: `@Mo Malaka`/);
     assert.doesNotMatch(text, /<@/);
     assert.match(text, new RegExp(`^Username: \`${ACCOUNT_ONE.replace(/\./g, "\\.")}\``, "m"));
+    const buttons = buttonsOf(message);
+    assert.equal((buttons[0]?.text as { text?: string } | undefined)?.text, "Extend 90 days");
   });
 
   it("uses the name from the Asana notes without calling Slack users.info", async () => {

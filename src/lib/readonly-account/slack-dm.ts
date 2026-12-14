@@ -131,6 +131,10 @@ export function customerEmailBody(input: TestDriveDm): string {
     "To sign in:",
     ...signInSteps(input.tenantLink),
     "",
+    "Important:",
+    "- These credentials are assigned to you individually. Please do not share them with anyone else.",
+    "- This evaluation account is active for 10 business days and will be deprovisioned once the evaluation period ends.",
+    "",
     "We're glad to have you on board and look forward to your feedback!",
     "",
     "Enjoy the drive,",
@@ -158,7 +162,7 @@ export function testDriveDmMessage(input: TestDriveDm, options: { draft?: boolea
     const text = [
       "*Your SailPoint Agentic Fabric Test Drive is ready*",
       "",
-      "Here are your personal Test Drive credentials. They are assigned to you and do not expire.",
+      "Here are your personal Test Drive credentials. They are assigned to you individually (do not share) and expire after 90 days (you will be prompted to extend or remove them).",
       "",
       `Username: \`${input.account.account}\``,
       `One-time code: \`${input.account.code}\` (valid for 72 hours)`,
@@ -293,6 +297,10 @@ export type ExpiryPromptInput = {
   taskGid: string;
   accounts: Array<string | ExpiryPromptAccount>;
   customerName?: string;
+  accountType?: "external" | "internal";
+  canExtend?: boolean;
+  reminderNumber?: number;
+  maxReminders?: number;
 };
 
 function promptAccounts(accounts: Array<string | ExpiryPromptAccount>): ExpiryPromptAccount[] {
@@ -304,12 +312,50 @@ export function expiryPromptMessage(input: ExpiryPromptInput): SlackMessage {
   const plural = accounts.length > 1;
   const name = (input.customerName ?? "").trim();
   const names = accounts.map((entry) => entry.account).join(", ");
-  const text = `SAF Test Drive account expiry${name ? ` for ${name}` : ""}: ${names} reached 10 business days. Choose Extend or Deprovision.`;
+  const isInternal = input.accountType === "internal";
+  const termLabel = isInternal ? "90 days" : "10 business days";
+  const extendLabel = isInternal ? "Extend 90 days" : "Extend 10 days";
+  const canExtend = input.canExtend !== false;
+  const text = `SAF Test Drive account expiry${name ? ` for ${name}` : ""}: ${names} reached ${termLabel}. ${canExtend ? "Choose Extend or Deprovision." : "Self-service extension limit reached. Choose Deprovision or contact an admin."}`;
   const forName = name ? ` for *${escapeSlack(name)}*` : "";
   // Each account is on its own line, with the customer's email beside it when one is known.
   const lines = accounts.map((entry) =>
     entry.email ? `- \`${entry.account}\` (${escapeSlack(entry.email)})` : `- \`${entry.account}\``,
   );
+  const notes: string[] = [];
+  if (!canExtend) {
+    notes.push(
+      "Maximum of 2 self-service extensions reached. Contact an admin in #help-test-drive-admin to request another extension, or deprovision below.",
+    );
+  }
+  if (input.reminderNumber && input.maxReminders) {
+    if (input.reminderNumber >= input.maxReminders) {
+      notes.push(
+        `Final reminder (${input.reminderNumber} of ${input.maxReminders}): if unanswered, ${plural ? "these accounts" : "this account"} will be automatically deprovisioned on the next daily check.`,
+      );
+    } else if (input.reminderNumber > 1) {
+      notes.push(
+        `Reminder ${input.reminderNumber} of ${input.maxReminders}. Unanswered accounts are automatically deprovisioned after ${input.maxReminders} reminders.`,
+      );
+    }
+  }
+  const buttons: unknown[] = [];
+  if (canExtend) {
+    buttons.push({
+      type: "button",
+      action_id: EXPIRY_EXTEND_ACTION,
+      style: "primary",
+      text: { type: "plain_text", text: extendLabel },
+      value: `extend:${input.taskGid}`,
+    });
+  }
+  buttons.push({
+    type: "button",
+    action_id: EXPIRY_DEPROVISION_ACTION,
+    style: "danger",
+    text: { type: "plain_text", text: "Deprovision" },
+    value: `deprovision:${input.taskGid}`,
+  });
   return {
     text,
     blocks: [
@@ -319,29 +365,15 @@ export function expiryPromptMessage(input: ExpiryPromptInput): SlackMessage {
           type: "mrkdwn",
           text: [
             `Hi <@${input.slackUserId}>,`,
-            `Your SAF Test Drive ${plural ? "accounts" : "account"}${forName} reached 10 business days. Do you want to keep ${plural ? "them" : "it"}?`,
+            `Your SAF Test Drive ${plural ? "accounts" : "account"}${forName} reached ${termLabel}. Do you want to keep ${plural ? "them" : "it"}?`,
             ...lines,
           ].join("\n"),
         },
       },
+      ...notes.map((note) => ({ type: "context", elements: [{ type: "mrkdwn", text: note }] })),
       {
         type: "actions",
-        elements: [
-          {
-            type: "button",
-            action_id: EXPIRY_EXTEND_ACTION,
-            style: "primary",
-            text: { type: "plain_text", text: "Extend 10 days" },
-            value: `extend:${input.taskGid}`,
-          },
-          {
-            type: "button",
-            action_id: EXPIRY_DEPROVISION_ACTION,
-            style: "danger",
-            text: { type: "plain_text", text: "Deprovision" },
-            value: `deprovision:${input.taskGid}`,
-          },
-        ],
+        elements: buttons,
       },
     ],
   };
@@ -490,7 +522,7 @@ export function adminAccountMessage(input: AdminAccountInput): SlackMessage {
           type: "button",
           action_id: ADMIN_EXTEND_ACTION,
           style: "primary",
-          text: { type: "plain_text", text: "Extend 10 days" },
+          text: { type: "plain_text", text: input.requestType === "internal" ? "Extend 90 days" : "Extend 10 days" },
           value: `extend:${input.taskGid}`,
         },
         {

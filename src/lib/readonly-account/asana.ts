@@ -31,6 +31,7 @@ import {
 import { SailPointApiError } from "@/lib/saf-poc/sailpoint";
 import { getSafPocStore, type SafPocStore } from "@/lib/saf-poc/storage";
 import {
+  DIGIT_TOKEN_DURATION_MINUTES,
   activateTestAccount,
   createTestAccount,
   findAsanaDriveAccounts,
@@ -953,7 +954,7 @@ async function deliverDm(
         taskGid: job.asanaTaskGid,
         slackUserId,
         createdAt: job.createdAt,
-        neverExpires: internal,
+        accountType: internal ? "internal" : "external",
         accounts: allSlots(job).map((slot) => ({
           account: signInName(slot),
           signInName: signInName(slot),
@@ -1536,7 +1537,7 @@ async function passwordResetCode(client: SailClient, userId: string): Promise<st
   const response = await client.request("POST", "/v2025/generate-password-reset-token/digit", {
     userId,
     length: 6,
-    durationMinutes: 60,
+    durationMinutes: DIGIT_TOKEN_DURATION_MINUTES,
   });
   const code =
     response && typeof response === "object" && "digitToken" in response

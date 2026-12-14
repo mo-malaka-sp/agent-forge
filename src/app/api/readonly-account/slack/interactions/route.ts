@@ -179,7 +179,6 @@ async function POSTUnscoped(request: Request): Promise<Response> {
         action: "deprovision",
         accountIndex: parsedOtp.index,
         responseUrl,
-        prompt: original?.text && original.blocks ? { text: original.text, blocks: original.blocks } : undefined,
       });
     } catch (error) {
       console.error(
@@ -219,7 +218,6 @@ async function POSTUnscoped(request: Request): Promise<Response> {
       userId,
       action: parsed.action,
       responseUrl,
-      prompt: original?.text && original.blocks ? { text: original.text, blocks: original.blocks } : undefined,
     });
   } catch (error) {
     console.error(

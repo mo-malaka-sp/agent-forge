@@ -150,7 +150,7 @@ describe("Expiry sweep", () => {
       },
     });
     assert.equal(prompts, 0);
-    assert.deepEqual(result, { checked: 1, prompted: 0, failed: 0 });
+    assert.deepEqual(result, { checked: 1, prompted: 0, autoDeprovisioned: 0, failed: 0 });
   });
 
   it("prompts once when due, and not again within 24 hours", async () => {
@@ -391,7 +391,6 @@ describe("Expiry keys", () => {
 });
 
 describe("Saved expiry answers", () => {
-  const PROMPT = { text: "Your SAF Test Drive account reached 10 business days.", blocks: [{ type: "section" }] };
   const LATER = new Date("2026-12-15T11:00:00.000Z");
 
   type Reply = { url: string | undefined; text: string; replace: boolean };
@@ -413,7 +412,6 @@ describe("Saved expiry answers", () => {
       userId: REQUESTER,
       action: "deprovision",
       responseUrl: "https://hooks.slack.com/actions/x",
-      prompt: PROMPT,
     });
     assert.equal(result.ok, true);
     assert.equal(result.message, "Deprovision request received.");
@@ -441,7 +439,6 @@ describe("Saved expiry answers", () => {
       userId: REQUESTER,
       action: "deprovision",
       responseUrl: "https://hooks.slack.com/actions/x",
-      prompt: PROMPT,
     });
     const removed: string[] = [];
     const { replies, reply } = recorder();
@@ -464,7 +461,7 @@ describe("Saved expiry answers", () => {
   it("carries out a saved extension", async () => {
     const store = memorySafStore();
     await recordTwoAccounts(store);
-    await requestTestDriveAnswer(store, { taskGid: TASK, userId: REQUESTER, action: "extend", prompt: PROMPT });
+    await requestTestDriveAnswer(store, { taskGid: TASK, userId: REQUESTER, action: "extend" });
     const { replies, reply } = recorder();
     await finishTestDriveAnswers(store, {
       now: LATER,
@@ -476,7 +473,7 @@ describe("Saved expiry answers", () => {
     assert.match(replies[0].text, /Extended/);
   });
 
-  it("puts the prompt back with its buttons when the removal fails, so it can be retried", async () => {
+  it("rebuilds the prompt dynamically from Asana context when removal fails, without storing emails in DynamoDB", async () => {
     const store = memorySafStore();
     await recordTwoAccounts(store);
     await requestTestDriveAnswer(store, {
@@ -484,11 +481,16 @@ describe("Saved expiry answers", () => {
       userId: REQUESTER,
       action: "deprovision",
       responseUrl: "https://hooks.slack.com/actions/x",
-      prompt: PROMPT,
     });
+    // No customer email or prompt block is ever saved inside PendingAnswer.
+    assert.equal(JSON.stringify(stored(store)).includes("buyer@acme.example"), false);
     const { replies, reply } = recorder();
     const summary = await finishTestDriveAnswers(store, {
       now: LATER,
+      loadTaskContext: async () => ({
+        customerName: "Acme Corp",
+        emailByAccount: { "happy.panda2222@testmail.identitysoon.com": "buyer@acme.example" },
+      }),
       deprovision: async () => {
         throw new Error("SailPoint is busy.");
       },
@@ -497,7 +499,9 @@ describe("Saved expiry answers", () => {
     assert.deepEqual(summary, { checked: 1, finished: 0, failed: 1, pending: 0 });
     assert.equal(stored(store).answer, undefined);
     assert.equal(stored(store).removedAt, undefined);
-    assert.deepEqual(replies[0], { url: "https://hooks.slack.com/actions/x", text: PROMPT.text, replace: true });
+    assert.equal(replies[0].url, "https://hooks.slack.com/actions/x");
+    assert.equal(replies[0].replace, true);
+    assert.match(replies[0].text, /Acme Corp/);
     assert.equal(replies[1].replace, false);
     assert.match(replies[1].text, /SailPoint is busy/);
   });
@@ -531,7 +535,7 @@ describe("Saved expiry answers", () => {
   it("gives up after repeated attempts instead of retrying forever", async () => {
     const store = memorySafStore();
     await recordTwoAccounts(store);
-    await requestTestDriveAnswer(store, { taskGid: TASK, userId: REQUESTER, action: "deprovision", prompt: PROMPT });
+    await requestTestDriveAnswer(store, { taskGid: TASK, userId: REQUESTER, action: "deprovision" });
     const record = stored(store);
     await store.put(expiryKey(TASK), { ...record, answer: { ...record.answer!, attempts: 3 } });
     const { replies, reply } = recorder();
@@ -756,13 +760,13 @@ describe("Pending deprovision across ticks", () => {
     assert.match(replies[1].text, /took too long/);
   });
 
-  it("skips internal never-expiring accounts during the 10-business-day expiry sweep", async () => {
+  it("gives internal employee accounts a 90-calendar-day lifetime instead of never expiring", async () => {
     const store = memorySafStore();
     await recordTestDriveAccounts(store, {
       taskGid: TASK,
       slackUserId: REQUESTER,
       createdAt: "2026-12-01T10:00:00.000Z",
-      neverExpires: true,
+      accountType: "internal",
       accounts: [
         {
           account: "happy.panda2222@testmail.identitysoon.com",
@@ -773,14 +777,135 @@ describe("Pending deprovision across ticks", () => {
       ],
     });
     let prompted = 0;
-    const summary = await sweepTestDriveExpiries(store, {
+    const early = await sweepTestDriveExpiries(store, {
       now: new Date("2026-12-30T10:00:00.000Z"),
       sendPrompt: async () => {
         prompted += 1;
         return { status: "sent", detail: "ok", sentAt: "2026-12-30T10:00:00.000Z" };
       },
     });
-    assert.equal(summary.prompted, 0);
+    assert.equal(early.prompted, 0);
     assert.equal(prompted, 0);
+
+    const seen: Array<{ accountType?: string }> = [];
+    const due = await sweepTestDriveExpiries(store, {
+      now: new Date("2027-03-02T10:00:00.000Z"),
+      sendPrompt: async (input) => {
+        seen.push({ accountType: input.accountType });
+        return { status: "sent", detail: "ok", sentAt: "2027-03-02T10:00:00.000Z" };
+      },
+    });
+    assert.equal(due.prompted, 1);
+    assert.equal(seen[0]?.accountType, "internal");
+  });
+
+  it("caps requester self-service extensions at 2 while allowing admin overrides", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const noopDeprovision = async () => assert.fail("extend must not deprovision");
+
+    const first = await decideTestDriveExpiry(
+      store,
+      { taskGid: TASK, userId: REQUESTER, action: "extend", source: "requester" },
+      { now: new Date("2026-12-15T11:00:00.000Z"), deprovision: noopDeprovision },
+    );
+    assert.equal(first.ok, true);
+    assert.equal(stored(store).extensionCount, 1);
+
+    const second = await decideTestDriveExpiry(
+      store,
+      { taskGid: TASK, userId: REQUESTER, action: "extend", source: "requester" },
+      { now: new Date("2026-12-29T11:00:00.000Z"), deprovision: noopDeprovision },
+    );
+    assert.equal(second.ok, true);
+    assert.equal(stored(store).extensionCount, 2);
+
+    // Third requester extension is blocked at click time and decision time.
+    const blockedClick = await requestTestDriveAnswer(store, {
+      taskGid: TASK,
+      userId: REQUESTER,
+      action: "extend",
+    });
+    assert.equal(blockedClick.ok, false);
+    assert.match(blockedClick.message, /maximum of 2 self-service extensions/);
+
+    const blockedDecide = await decideTestDriveExpiry(
+      store,
+      { taskGid: TASK, userId: REQUESTER, action: "extend", source: "requester" },
+      { now: new Date("2027-01-12T11:00:00.000Z"), deprovision: noopDeprovision },
+    );
+    assert.equal(blockedDecide.ok, false);
+    assert.match(blockedDecide.message, /maximum of 2 self-service extensions/);
+
+    // Allowlisted admin can still extend past the cap.
+    const adminOverride = await requestTestDriveAnswer(store, {
+      taskGid: TASK,
+      userId: "U0ADMIN0001",
+      action: "extend",
+      source: "admin",
+    });
+    assert.equal(adminOverride.ok, true);
+    const adminResults: string[] = [];
+    const done = await finishTestDriveAnswers(store, {
+      now: new Date("2027-01-12T11:00:00.000Z"),
+      deprovision: noopDeprovision,
+      reply: async () => {},
+      adminReply: async (_taskGid, result) => {
+        adminResults.push(result.message);
+      },
+    });
+    assert.equal(done.finished, 1);
+    assert.equal(stored(store).extensionCount, 3);
+    assert.match(adminResults[0] ?? "", /Extended for 10 business days/);
+  });
+
+  it("auto-deprovisions expired accounts after 3 unanswered daily reminders and notifies requester and admin channel", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const sendPrompt = async () => sent();
+
+    // Days 1, 2, 3 send reminders 1..3.
+    const d1 = await sweepTestDriveExpiries(store, { now: new Date("2026-12-15T11:00:00.000Z"), sendPrompt });
+    const d2 = await sweepTestDriveExpiries(store, { now: new Date("2026-12-16T11:00:00.000Z"), sendPrompt });
+    const d3 = await sweepTestDriveExpiries(store, { now: new Date("2026-12-17T11:00:00.000Z"), sendPrompt });
+    assert.equal(d1.prompted, 1);
+    assert.equal(d2.prompted, 1);
+    assert.equal(d3.prompted, 1);
+    assert.equal(stored(store).promptCount, 3);
+    assert.equal(stored(store).answer, undefined);
+
+    // Day 4 queues automatic system deprovision instead of prompting a 4th time.
+    const d4 = await sweepTestDriveExpiries(store, { now: new Date("2026-12-18T11:00:00.000Z"), sendPrompt });
+    assert.equal(d4.prompted, 0);
+    assert.equal(d4.autoDeprovisioned, 1);
+    assert.equal(stored(store).answer?.action, "deprovision");
+    assert.equal(stored(store).answer?.source, "system");
+    assert.equal(stored(store).answer?.actorId, "system:auto-deprovision");
+
+    // Tick executes the removal and notifies both requester DM and admin channel.
+    const removed: string[] = [];
+    const dmNotifications: Array<{ userId: string; text: string }> = [];
+    const adminUpdates: string[] = [];
+    const tick = await finishTestDriveAnswers(store, {
+      now: new Date("2026-12-18T11:01:00.000Z"),
+      deprovision: async (entry) => {
+        removed.push(entry.identityId ?? "");
+      },
+      reply: async () => {},
+      notifyRequester: async (userId, message) => {
+        dmNotifications.push({ userId, text: message.text });
+      },
+      adminReply: async (_taskGid, result) => {
+        adminUpdates.push(result.message);
+      },
+    });
+    assert.equal(tick.finished, 1);
+    assert.deepEqual(removed, ["id-1", "id-2"]);
+    assert.ok(stored(store).removedAt);
+    assert.equal(dmNotifications.length, 1);
+    assert.equal(dmNotifications[0]?.userId, REQUESTER);
+    assert.match(dmNotifications[0]?.text ?? "", /automatically de-provisioned after 3 unanswered reminders/);
+    assert.equal(adminUpdates.length, 1);
+    assert.match(adminUpdates[0] ?? "", /automatically de-provisioned after 3 unanswered reminders/);
   });
 });

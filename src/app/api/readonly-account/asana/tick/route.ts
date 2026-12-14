@@ -48,7 +48,8 @@ async function POSTUnscoped(request: Request) {
           { checkOnly: opts?.checkOnly },
         ),
       reply: replyToResponseUrl,
-      // An admin's answer updates the admin channel message, with the names read from Asana.
+      notifyRequester: sendRequesterMessage,
+      // An admin or system answer updates the admin channel message, with the names read from Asana.
       adminReply: async (taskGid, result) => {
         const context = await loadExpiryTaskContext(taskGid).catch(() => null);
         await updateAdminAccountMessage(getSafPocStore(), taskGid, { context, status: result.message });
