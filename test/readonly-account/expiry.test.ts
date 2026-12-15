@@ -908,4 +908,83 @@ describe("Pending deprovision across ticks", () => {
     assert.equal(adminUpdates.length, 1);
     assert.match(adminUpdates[0] ?? "", /automatically de-provisioned after 3 unanswered reminders/);
   });
+
+  it("includes the acting admin's name as a non-mentioning code span on Extend and Deprovision", async () => {
+    const store = memorySafStore();
+    await recordTestDriveAccounts(store, {
+      taskGid: TASK,
+      slackUserId: REQUESTER,
+      createdAt: CREATED,
+      accounts: [{ account: "bold.quokka1234", signInName: "bold.quokka1234", identityId: "id-1" }],
+    });
+
+    const extQueued = await requestTestDriveAnswer(
+      store,
+      { taskGid: TASK, userId: "UADMIN001", action: "extend", source: "admin", actorName: "Mo Malaka" },
+      new Date("2026-12-15T11:00:00.000Z"),
+    );
+    assert.equal(extQueued.ok, true);
+    const adminUpdates: string[] = [];
+    await finishTestDriveAnswers(store, {
+      now: new Date("2026-12-15T11:01:00.000Z"),
+      deprovision: async () => {},
+      reply: async () => {},
+      adminReply: async (_taskGid, result) => {
+        adminUpdates.push(result.message);
+      },
+    });
+    assert.equal(adminUpdates.length, 1);
+    assert.match(adminUpdates[0] ?? "", /^Extended by `@Mo Malaka` for 10 business days, until 2026-12-29\./);
+    assert.doesNotMatch(adminUpdates[0] ?? "", /<@/);
+
+    const depQueued = await requestTestDriveAnswer(
+      store,
+      { taskGid: TASK, userId: "UADMIN001", action: "deprovision", source: "admin", actorName: "Mo Malaka" },
+      new Date("2026-12-15T12:00:00.000Z"),
+    );
+    assert.equal(depQueued.ok, true);
+    await finishTestDriveAnswers(store, {
+      now: new Date("2026-12-15T12:01:00.000Z"),
+      loadTaskContext: async () => ({
+        customerName: "Pfizer",
+        emailByAccount: { "bold.quokka1234": "ada@pfizer.com" },
+      }),
+      deprovision: async () => {},
+      reply: async () => {},
+      adminReply: async (_taskGid, result) => {
+        adminUpdates.push(result.message);
+      },
+    });
+    assert.equal(adminUpdates.length, 2);
+    assert.equal(
+      adminUpdates[1],
+      "SAF Test Drive accounts for Pfizer have been de-provisioned by `@Mo Malaka` for the following users ada@pfizer.com",
+    );
+    assert.doesNotMatch(adminUpdates[1] ?? "", /<@/);
+  });
+
+  it("falls back to existing wording when admin actorName is absent", async () => {
+    const store = memorySafStore();
+    await recordTestDriveAccounts(store, {
+      taskGid: TASK,
+      slackUserId: REQUESTER,
+      createdAt: CREATED,
+      accounts: [{ account: "bold.quokka1234", signInName: "bold.quokka1234", identityId: "id-1" }],
+    });
+
+    const res = await decideTestDriveExpiry(
+      store,
+      { taskGid: TASK, userId: "UADMIN001", action: "deprovision", source: "admin" },
+      {
+        now: new Date("2026-12-15T12:01:00.000Z"),
+        deprovision: async () => {},
+        context: { customerName: "Pfizer", emailByAccount: { "bold.quokka1234": "ada@pfizer.com" } },
+      },
+    );
+    assert.equal(res.ok, true);
+    assert.equal(
+      res.message,
+      "SAF Test Drive accounts for Pfizer have been de-provisioned for the following users ada@pfizer.com",
+    );
+  });
 });

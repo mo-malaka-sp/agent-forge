@@ -18,6 +18,7 @@ import {
   parseOtpDeprovisionValue,
   parseResetOtpValue,
   replyToResponseUrl,
+  slackDisplayName,
 } from "@/lib/readonly-account/slack-dm";
 import { getSafPocStore } from "@/lib/saf-poc/storage";
 
@@ -30,7 +31,7 @@ type SlackAction = { action_id?: string; value?: string };
 type SlackMessage = { text?: string; blocks?: Array<{ type?: string }> };
 type SlackPayload = {
   type?: string;
-  user?: { id?: string };
+  user?: { id?: string; name?: string; username?: string };
   actions?: SlackAction[];
   message?: SlackMessage;
   response_url?: string;
@@ -67,6 +68,7 @@ async function answerFromAdminChannel(
   actionId: string,
   value: string,
   userId: string,
+  fallbackName: string | undefined,
   responseUrl: string | undefined,
 ) {
   const parsed = parseExpiryAction(value);
@@ -78,6 +80,7 @@ async function answerFromAdminChannel(
     await replyToResponseUrl(responseUrl, { text: "Only SAF Test Drive admins can use these buttons." }, false);
     return;
   }
+  const actorName = (await slackDisplayName(userId)) || fallbackName?.trim() || undefined;
   let queued: ExpiryDecisionResult;
   try {
     queued = await requestTestDriveAnswer(getSafPocStore(), {
@@ -85,6 +88,7 @@ async function answerFromAdminChannel(
       userId,
       action: parsed.action,
       source: "admin",
+      ...(actorName ? { actorName } : {}),
     });
   } catch (error) {
     console.error(
@@ -162,7 +166,8 @@ async function POSTUnscoped(request: Request): Promise<Response> {
     return new Response(null, { status: 200 });
   }
   if (actionId === ADMIN_EXTEND_ACTION || actionId === ADMIN_DEPROVISION_ACTION) {
-    await answerFromAdminChannel(actionId, value, userId, responseUrl);
+    const fallbackName = payload.user?.name || payload.user?.username;
+    await answerFromAdminChannel(actionId, value, userId, fallbackName, responseUrl);
     return new Response(null, { status: 200 });
   }
   if (actionId === OTP_DEPROVISION_ACTION) {

@@ -121,6 +121,8 @@ export type PendingAnswer = {
   source?: AnswerSource;
   // The Slack user (or "system:auto-deprovision") who triggered the action, kept for the audit log.
   actorId?: string;
+  // Display name of the admin who triggered the action, shown as a non-mentioning code span.
+  actorName?: string;
   responseUrl?: string;
   startedAt?: string;
   attempts: number;
@@ -390,12 +392,18 @@ function quotedList(names: string[]): string {
   return names.map((name) => `\`${name}\``).join(", ");
 }
 
+function formatActorTag(actorName?: string): string {
+  const clean = (actorName ?? "").replace(/`/g, "").trim();
+  return clean ? `\`@${escapeSlack(clean)}\`` : "";
+}
+
 // The requester's removal message. The customer name and emails come from the Asana task at answer time,
 // never from DynamoDB. An account with no known email is named by its username instead.
 function removedMessage(
   removed: string[],
   context: ExpiryTaskContext | null | undefined,
   source: AnswerSource = "requester",
+  actorName?: string,
 ): string {
   const people = removed.map((account) => context?.emailByAccount?.[account.toLowerCase()] ?? account);
   const name = context?.customerName?.trim();
@@ -405,7 +413,8 @@ function removedMessage(
       .map(escapeSlack)
       .join(", ")}`;
   }
-  return `SAF Test Drive accounts${forName} have been de-provisioned for the following users ${people
+  const byActor = source === "admin" && formatActorTag(actorName) ? ` by ${formatActorTag(actorName)}` : "";
+  return `SAF Test Drive accounts${forName} have been de-provisioned${byActor} for the following users ${people
     .map(escapeSlack)
     .join(", ")}`;
 }
@@ -454,6 +463,7 @@ export async function decideTestDriveExpiry(
     action: ExpiryAction;
     accountIndex?: number;
     source?: AnswerSource;
+    actorName?: string;
   },
   options: {
     now?: Date;
@@ -492,9 +502,10 @@ export async function decideTestDriveExpiry(
       extensionCount,
       accounts: record.accounts.map((entry) => ({ ...entry, expiresAt })),
     });
+    const byActor = source === "admin" && formatActorTag(input.actorName) ? ` by ${formatActorTag(input.actorName)}` : "";
     return {
       ok: true,
-      message: `Extended for ${extensionLabel(process.env, accountType)}, until ${expiresAt.slice(0, 10)}. We will ask again when it expires.`,
+      message: `Extended${byActor} for ${extensionLabel(process.env, accountType)}, until ${expiresAt.slice(0, 10)}. We will ask again when it expires.`,
     };
   }
   const singleIndex = input.accountIndex;
@@ -539,7 +550,7 @@ export async function decideTestDriveExpiry(
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : "SailPoint did not remove the account.";
-      const done = removed.length > 0 ? `${removedMessage(removed, options.context)}. ` : "";
+      const done = removed.length > 0 ? `${removedMessage(removed, options.context, source, input.actorName)}. ` : "";
       return { ok: false, message: `${done}Could not remove ${entry.account}. ${reason} Try again.` };
     }
   }
@@ -576,7 +587,7 @@ export async function decideTestDriveExpiry(
   const note = missing.length > 0 ? `. Could not find ${quotedList(missing)} in SailPoint.` : "";
   return {
     ok: true,
-    message: `${removedMessage(removed, options.context, source)}${note}`,
+    message: `${removedMessage(removed, options.context, source, input.actorName)}${note}`,
   };
 }
 
@@ -604,6 +615,7 @@ export async function requestTestDriveAnswer(
     action: ExpiryAction;
     accountIndex?: number;
     source?: AnswerSource;
+    actorName?: string;
     responseUrl?: string;
   },
   now: Date = new Date(),
@@ -642,6 +654,7 @@ export async function requestTestDriveAnswer(
     // DynamoDB rejects undefined, so optional fields are left out rather than set to undefined.
     ...(input.accountIndex !== undefined ? { accountIndex: input.accountIndex } : {}),
     ...(source !== "requester" ? { source, actorId: input.userId } : {}),
+    ...(source !== "requester" && input.actorName?.trim() ? { actorName: input.actorName.trim() } : {}),
     ...(input.responseUrl ? { responseUrl: input.responseUrl } : {}),
   };
   await store.put<ExpiryRecord>(key, { ...record, answer });
@@ -726,6 +739,7 @@ export async function finishTestDriveAnswers(
             userId: record.slackUserId,
             action: claimed.action,
             source: claimed.source ?? "requester",
+            ...(claimed.actorName ? { actorName: claimed.actorName } : {}),
             ...(claimed.accountIndex !== undefined ? { accountIndex: claimed.accountIndex } : {}),
           },
           { now, deprovision: options.deprovision, context },
