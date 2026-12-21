@@ -428,20 +428,29 @@ export function createSailPointClient(
     contentType = "application/json",
     extraHeaders?: Record<string, string>,
   ) => {
-    const response = await fetchImpl(`${origin}${requestPath}`, {
-      method,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        Accept: "application/json",
-        ...extraHeaders,
-        ...(body === undefined ? {} : { "Content-Type": contentType }),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
     const label = `${method} ${requestPath.split("?")[0]}`;
-    assertNotRedirected(response, origin, label);
-    if (!response.ok) {
-      throw new SailPointApiError(response.status, await readError(response), label);
+    let response: Awaited<ReturnType<FetchLike>> | null = null;
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      response = await fetchImpl(`${origin}${requestPath}`, {
+        method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          Accept: "application/json",
+          ...extraHeaders,
+          ...(body === undefined ? {} : { "Content-Type": contentType }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      assertNotRedirected(response, origin, label);
+      if (response.status !== 429 || attempt === 2) {
+        break;
+      }
+      const retryAfter = Number(response.headers.get("retry-after"));
+      const waitMs = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter * 1000, 10_000) : 1_000;
+      await new Promise((resolve) => setTimeout(resolve, waitMs));
+    }
+    if (!response || !response.ok) {
+      throw new SailPointApiError(response?.status ?? 0, response ? await readError(response) : "", label);
     }
     if (response.status === 204) {
       return null;

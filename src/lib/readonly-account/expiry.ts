@@ -88,6 +88,12 @@ export type ExpiryAccount = {
   resetRequestedAt?: string;
   resetStartedAt?: string;
   resetResponseUrl?: string;
+  // Machine Account certification built after the credentials DM. Omitted until the feature is on.
+  campaignStatus?: "pending" | "creating" | "reassigning" | "active" | "failed" | "closed";
+  campaignId?: string;
+  certificationId?: string;
+  campaignError?: string;
+  campaignAttempts?: number;
 };
 
 export type ExpiryRecord = {
@@ -158,6 +164,28 @@ export function addBusinessDays(from: Date, days: number): Date {
   return date;
 }
 
+// Customer accounts get a certification intent when the feature is on. Internal accounts never do.
+// A resend keeps a campaign that has already started.
+function withCampaignIntent(entry: ExpiryAccount, accountType: ExpiryAccountType): ExpiryAccount {
+  if (
+    process.env.READONLY_CERT_ENABLED !== "true" ||
+    accountType !== "external" ||
+    !entry.identityId ||
+    entry.removedAt ||
+    entry.campaignStatus
+  ) {
+    return entry;
+  }
+  return { ...entry, campaignStatus: "pending" };
+}
+
+function closeBuildingCampaign(entry: ExpiryAccount): ExpiryAccount {
+  if (!entry.campaignStatus || entry.campaignStatus === "active" || entry.campaignStatus === "closed") {
+    return entry;
+  }
+  return { ...entry, campaignStatus: "closed" };
+}
+
 function sameAccounts(
   stored: ExpiryAccount[],
   incoming: Array<{ account: string }>,
@@ -191,6 +219,7 @@ export async function recordTestDriveAccounts(
       ...existingRest,
       slackUserId: input.slackUserId,
       ...(accountType === "internal" ? { accountType } : {}),
+      accounts: existing.accounts.map((entry) => withCampaignIntent(entry, accountType)),
     });
     return;
   }
@@ -200,13 +229,18 @@ export async function recordTestDriveAccounts(
     slackUserId: input.slackUserId,
     createdAt: input.createdAt,
     ...(accountType === "internal" ? { accountType } : {}),
-    accounts: input.accounts.map((entry) => ({
-      account: entry.account,
-      signInName: entry.signInName,
-      identityId: entry.identityId,
-      expiresAt,
-      ...(entry.codeIssuedAt ? { codeIssuedAt: entry.codeIssuedAt } : {}),
-    })),
+    accounts: input.accounts.map((entry) =>
+      withCampaignIntent(
+        {
+          account: entry.account,
+          signInName: entry.signInName,
+          identityId: entry.identityId,
+          expiresAt,
+          ...(entry.codeIssuedAt ? { codeIssuedAt: entry.codeIssuedAt } : {}),
+        },
+        accountType,
+      ),
+    ),
   });
 }
 
@@ -573,7 +607,7 @@ export async function decideTestDriveExpiry(
   const removedAt = now.toISOString();
   if (singleIndex !== undefined) {
     const nextAccounts = record.accounts.map((entry, idx) =>
-      idx === singleIndex ? { ...entry, removedAt } : entry,
+      idx === singleIndex ? closeBuildingCampaign({ ...entry, removedAt }) : entry,
     );
     const allRemoved = nextAccounts.every((entry) => Boolean(entry.removedAt));
     await store.put<ExpiryRecord>(key, {
@@ -582,7 +616,11 @@ export async function decideTestDriveExpiry(
       ...(allRemoved ? { removedAt } : {}),
     });
   } else {
-    await store.put<ExpiryRecord>(key, { ...record, removedAt });
+    await store.put<ExpiryRecord>(key, {
+      ...record,
+      removedAt,
+      accounts: record.accounts.map((entry) => closeBuildingCampaign(entry)),
+    });
   }
   const note = missing.length > 0 ? `. Could not find ${quotedList(missing)} in SailPoint.` : "";
   return {

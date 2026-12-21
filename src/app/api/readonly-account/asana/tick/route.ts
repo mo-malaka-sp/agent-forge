@@ -7,6 +7,7 @@ import {
   refreshResetOtpDm,
   resetOtpStateFor,
 } from "@/lib/readonly-account/asana";
+import { advanceTestDriveCampaigns, stopMachineCampaign } from "@/lib/readonly-account/certification";
 import { finishTestDriveAnswers } from "@/lib/readonly-account/expiry";
 import { processResetRequests, type ResetDelivery } from "@/lib/readonly-account/reset-otp";
 import { replyToResponseUrl, sendRequesterMessage } from "@/lib/readonly-account/slack-dm";
@@ -35,18 +36,32 @@ async function POSTUnscoped(request: Request) {
   }
   // Run the expiry pass and the Asana pass independently so a slow deprovision never blocks
   // Asana provisioning, and cap deprovisions per tick.
-  const [expiryResult, jobsResult, resetResult] = await Promise.allSettled([
-    finishTestDriveAnswers(getSafPocStore(), {
+  const store = getSafPocStore();
+  const [expiryResult, jobsResult, resetResult, certResult] = await Promise.allSettled([
+    finishTestDriveAnswers(store, {
       loadTaskContext: (taskGid) => loadExpiryTaskContext(taskGid),
-      deprovision: (entry, opts) =>
-        removeTestDriveAccount(
+      deprovision: async (entry, opts) => {
+        if (!opts?.checkOnly) {
+          await stopMachineCampaign(sailPointClientForDesk(), entry).catch((error) => {
+            console.error(
+              JSON.stringify({
+                timestamp: new Date().toISOString(),
+                kind: "cert-campaign-stop",
+                account: entry.account,
+                error: error instanceof Error ? error.message : "unknown_error",
+              }),
+            );
+          });
+        }
+        return removeTestDriveAccount(
           sailPointClientForDesk(),
           {
             identityId: entry.identityId,
             accountName: entry.signInName || entry.account,
           },
           { checkOnly: opts?.checkOnly },
-        ),
+        );
+      },
       reply: replyToResponseUrl,
       notifyRequester: sendRequesterMessage,
       // An admin or system answer updates the admin channel message, with the names read from Asana.
@@ -56,11 +71,18 @@ async function POSTUnscoped(request: Request) {
       },
     }),
     finishPendingAsanaAccounts(),
-    processResetRequests(getSafPocStore(), {
+    processResetRequests(store, {
       inspect: (input) => resetOtpStateFor(input),
       refresh: (input) => refreshResetOtpDm(input),
       loadTaskContext: (taskGid) => loadExpiryTaskContext(taskGid),
       deliver: deliverResetMessage,
+    }),
+    advanceTestDriveCampaigns(store, sailPointClientForDesk()).then(async (result) => {
+      for (const taskGid of result.updated) {
+        const context = await loadExpiryTaskContext(taskGid).catch(() => null);
+        await updateAdminAccountMessage(store, taskGid, { context }).catch(() => undefined);
+      }
+      return result;
     }),
   ]);
   const expiry =
@@ -74,7 +96,11 @@ async function POSTUnscoped(request: Request) {
     resetResult.status === "fulfilled"
       ? resetResult.value
       : { error: resetResult.reason instanceof Error ? resetResult.reason.message : "unknown_error" };
-  return safJson({ expiry, jobs: jobsResult.value, reset });
+  const certifications =
+    certResult.status === "fulfilled"
+      ? certResult.value
+      : { error: certResult.reason instanceof Error ? certResult.reason.message : "unknown_error" };
+  return safJson({ expiry, jobs: jobsResult.value, reset, certifications });
 }
 
 export const POST = withFeatureTenant("test-drive", POSTUnscoped);

@@ -1,5 +1,6 @@
 import type { SafPocStore } from "@/lib/saf-poc/storage";
 
+import { campaignStatusText } from "@/lib/readonly-account/certification";
 import { expiryKey, type ExpiryRecord, type ExpiryTaskContext } from "@/lib/readonly-account/expiry";
 import {
   adminAccountMessage,
@@ -114,7 +115,7 @@ export async function updateAdminAccountMessage(
       account: entry.account,
       email: emails[entry.account.toLowerCase()] || undefined,
     })),
-    status: input.status,
+    status: [input.status, campaignStatusText(record)].filter(Boolean).join("\n") || undefined,
     active: !record.removedAt,
   });
   return updateChannelMessage({ channel: ref.channel, ts: ref.ts, ...message }, options.slack);
