@@ -169,7 +169,7 @@ describe("Machine account certification", () => {
     assert.equal(stored(store).accounts[0]?.campaignId, undefined);
   });
 
-  it("does not record a campaign for an internal account", async () => {
+  it("records a pending campaign for an internal account", async () => {
     process.env.READONLY_CERT_ENABLED = "true";
     const store = memoryStore();
     await recordTestDriveAccounts(store, {
@@ -179,7 +179,11 @@ describe("Machine account certification", () => {
       accountType: "internal",
       accounts: [{ account: "ada", signInName: "ada", identityId: "identity-1" }],
     });
-    assert.equal(stored(store).accounts[0]?.campaignStatus, undefined);
+    assert.equal(stored(store).accounts[0]?.campaignStatus, "pending");
+    const calls: Call[] = [];
+    const created = await advanceTestDriveCampaigns(store, api({ calls }), { env: { READONLY_CERT_ENABLED: "true" } });
+    assert.equal(created.advanced, 1);
+    assert.equal(stored(store).accounts[0]?.campaignStatus, "creating");
   });
 
   it("creates one campaign and does not reassign until a certification exists", async () => {

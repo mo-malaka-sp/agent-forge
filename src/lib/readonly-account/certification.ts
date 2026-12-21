@@ -168,7 +168,7 @@ async function stepAccount(
   }
 }
 
-// Creates one AD GMSA campaign per customer account and reassigns its certification.
+// Creates one AD GMSA campaign per Test Drive account and reassigns its certification.
 // Runs from the one-minute tick, after the credentials DM has already been sent.
 export async function advanceTestDriveCampaigns(
   store: SafPocStore,
@@ -188,7 +188,7 @@ export async function advanceTestDriveCampaigns(
   let sourceId = "";
   for (const document of documents) {
     const record = document.value;
-    if (!record || record.accountType === "internal" || record.removedAt) {
+    if (!record || record.removedAt) {
       continue;
     }
     let changed = false;

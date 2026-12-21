@@ -164,12 +164,11 @@ export function addBusinessDays(from: Date, days: number): Date {
   return date;
 }
 
-// Customer accounts get a certification intent when the feature is on. Internal accounts never do.
+// Any new or resent Test Drive account gets a certification intent when the feature is on.
 // A resend keeps a campaign that has already started.
-function withCampaignIntent(entry: ExpiryAccount, accountType: ExpiryAccountType): ExpiryAccount {
+function withCampaignIntent(entry: ExpiryAccount): ExpiryAccount {
   if (
     process.env.READONLY_CERT_ENABLED !== "true" ||
-    accountType !== "external" ||
     !entry.identityId ||
     entry.removedAt ||
     entry.campaignStatus
@@ -219,7 +218,7 @@ export async function recordTestDriveAccounts(
       ...existingRest,
       slackUserId: input.slackUserId,
       ...(accountType === "internal" ? { accountType } : {}),
-      accounts: existing.accounts.map((entry) => withCampaignIntent(entry, accountType)),
+      accounts: existing.accounts.map((entry) => withCampaignIntent(entry)),
     });
     return;
   }
@@ -230,16 +229,13 @@ export async function recordTestDriveAccounts(
     createdAt: input.createdAt,
     ...(accountType === "internal" ? { accountType } : {}),
     accounts: input.accounts.map((entry) =>
-      withCampaignIntent(
-        {
-          account: entry.account,
-          signInName: entry.signInName,
-          identityId: entry.identityId,
-          expiresAt,
-          ...(entry.codeIssuedAt ? { codeIssuedAt: entry.codeIssuedAt } : {}),
-        },
-        accountType,
-      ),
+      withCampaignIntent({
+        account: entry.account,
+        signInName: entry.signInName,
+        identityId: entry.identityId,
+        expiresAt,
+        ...(entry.codeIssuedAt ? { codeIssuedAt: entry.codeIssuedAt } : {}),
+      }),
     ),
   });
 }
