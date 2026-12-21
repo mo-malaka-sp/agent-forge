@@ -16,7 +16,17 @@ export type MachineCampaign = {
 export type CampaignCertification = {
   id: string;
   reviewerId: string;
+  completed: boolean;
 };
+
+// One store row per review handed to a Test Drive account. Creating it is the atomic claim.
+export function certificationClaimPrefix(campaignId: string): string {
+  return `READONLY_CERT_CLAIM#${campaignId}#`;
+}
+
+export function certificationClaimKey(campaignId: string, certificationId: string): string {
+  return `${certificationClaimPrefix(campaignId)}${certificationId}`;
+}
 
 const CAMPAIGNS = "/v2025/campaigns";
 const CERTIFICATIONS = "/v2025/certifications";
@@ -116,7 +126,7 @@ export async function listCampaignCertifications(
     const body = record(row);
     const id = text(body.id);
     const reviewerId = text(record(body.reviewer).id);
-    return id ? [{ id, reviewerId }] : [];
+    return id ? [{ id, reviewerId, completed: body.completed === true }] : [];
   });
 }
 

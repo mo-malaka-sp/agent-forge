@@ -300,7 +300,9 @@ export function ReadonlyAccountPanel() {
             <h2 className="text-sm font-medium">1. Set up tenant</h2>
             <p className="text-xs text-zinc-600 dark:text-zinc-400">
               Makes sure the active lifecycle state exists and Helpdesk digit-token reset is on for
-              the tenant. Read-only access is granted to each identity when it is activated. Safe to run again.
+              the tenant. It also starts the first machine account campaign, which takes about 12 minutes:
+              run it again until that step says ok. Read-only access is granted to each identity when it is
+              activated. Safe to run again.
             </p>
           </div>
           <button

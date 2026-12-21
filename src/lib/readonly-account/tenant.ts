@@ -1,4 +1,6 @@
+import { machineCampaignSetupStep } from "@/lib/readonly-account/certification";
 import { loadSafPocConfig } from "@/lib/saf-poc/config";
+import type { SafPocStore } from "@/lib/saf-poc/storage";
 import {
   createSailPointClient,
   SailPointApiError,
@@ -450,7 +452,10 @@ async function ensureDigitTokenEnabled(client: Client): Promise<SetupStep> {
   };
 }
 
-export async function setupTenant(client: Client): Promise<SetupResult> {
+export async function setupTenant(
+  client: Client,
+  options: { store?: SafPocStore; env?: NodeJS.ProcessEnv } = {},
+): Promise<SetupResult> {
   const steps: SetupStep[] = [];
   try {
     const chosen = await chooseAccountSource(client);
@@ -489,6 +494,15 @@ export async function setupTenant(client: Client): Promise<SetupResult> {
     }
 
     steps.push(await ensureDigitTokenEnabled(client));
+
+    // Starts the first machine account campaign before go-live. Runs in every access mode.
+    if (options.store) {
+      const campaign = await machineCampaignSetupStep(client, options.store, options.env);
+      steps.push(campaign);
+      if (campaign.status === "failed") {
+        return { ok: false, steps, error: campaign.detail };
+      }
+    }
 
     if (ACCESS_GRANT_MODE === "capability") {
       steps.push({

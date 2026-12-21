@@ -92,6 +92,8 @@ export type ExpiryAccount = {
   campaignStatus?: "pending" | "creating" | "reassigning" | "active" | "failed" | "closed";
   campaignId?: string;
   certificationId?: string;
+  // Who owned the review before it was reassigned. Tells "still moving" from "someone else took it".
+  certificationOwnerId?: string;
   // SailPoint task for the handoff onto this identity. Omitted until a reassignment is submitted.
   reassignTaskId?: string;
   campaignError?: string;
