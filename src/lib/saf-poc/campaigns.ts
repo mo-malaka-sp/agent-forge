@@ -120,16 +120,47 @@ export async function listCampaignCertifications(
   });
 }
 
+export type CertificationTask = { id: string; status: string; error: string };
+
+function taskError(value: unknown): string {
+  if (!Array.isArray(value)) {
+    return "";
+  }
+  return value
+    .map((item) => {
+      if (typeof item === "string") {
+        return item.trim();
+      }
+      const body = record(item);
+      return text(body.text) || text(body.message) || text(body.detail);
+    })
+    .filter(Boolean)
+    .join("; ");
+}
+
 // Moves one certification to the Test Drive identity. The caller must not use this to approve it.
+// Returns the SailPoint task id when the response includes one.
 export async function reassignCertification(
   client: CampaignApi,
   input: { campaignId: string; certificationId: string; identityId: string },
-): Promise<void> {
-  await client.request("POST", `${CAMPAIGNS}/${encodeURIComponent(input.campaignId)}/reassign`, {
-    certificationIds: [input.certificationId],
-    reassignTo: { id: input.identityId, type: "IDENTITY" },
-    reason: "SAF Test Drive onboarding",
-  });
+): Promise<string | null> {
+  const body = record(
+    await client.request("POST", `${CAMPAIGNS}/${encodeURIComponent(input.campaignId)}/reassign`, {
+      certificationIds: [input.certificationId],
+      reassignTo: { id: input.identityId, type: "IDENTITY" },
+      reason: "SAF Test Drive onboarding",
+    }),
+  );
+  return text(body.id) || null;
+}
+
+export async function getCertificationTask(client: CampaignApi, taskId: string): Promise<CertificationTask | null> {
+  const body = record(await client.request("GET", `/v2025/certification-tasks/${encodeURIComponent(taskId)}`));
+  const id = text(body.id);
+  if (!id) {
+    return null;
+  }
+  return { id, status: text(body.status), error: taskError(body.errors) };
 }
 
 export async function deleteCampaign(client: CampaignApi, campaignId: string): Promise<void> {

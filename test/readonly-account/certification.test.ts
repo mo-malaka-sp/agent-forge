@@ -73,6 +73,7 @@ function api(state: {
   calls: Call[];
   campaign?: { id: string; name: string; status: string; totalCertifications: number } | null;
   certifications?: Array<{ id: string; reviewer: { id: string } }>;
+  task?: { id: string; status: string; errors?: string[] } | null;
   failCreate?: boolean;
 }): CampaignApi {
   return {
@@ -107,6 +108,9 @@ function api(state: {
           state.campaign = { ...state.campaign, status: "ACTIVE" };
         }
         return {};
+      }
+      if (method === "GET" && path.startsWith("/v2025/certification-tasks/")) {
+        return state.task ?? { id: path.split("/").pop(), status: "QUEUED", errors: [] };
       }
       if (method === "POST" && path.endsWith("/reassign")) {
         const identityId = (body as { reassignTo?: { id?: string } }).reassignTo?.id ?? "";
@@ -271,7 +275,7 @@ describe("Machine account certification", () => {
     assert.equal(stored(store).accounts[1]?.campaignId, "camp-1");
   });
 
-  it("marks the handoff failed when the certification stays with its owner", async () => {
+  it("keeps waiting when the certification is still with its owner", async () => {
     const store = memoryStore();
     await recordCustomer(store);
     const calls: Call[] = [];
@@ -287,13 +291,63 @@ describe("Machine account certification", () => {
         campaignStatus: "reassigning",
         campaignId: "camp-1",
         certificationId: "cert-1",
+        reassignTaskId: "task-1",
       }],
     });
     for (let attempt = 0; attempt < 8; attempt += 1) {
       await advanceTestDriveCampaigns(store, api(state), { env: { READONLY_CERT_ENABLED: "true" } });
     }
-    assert.equal(stored(store).accounts[0]?.campaignStatus, "failed");
+    assert.equal(stored(store).accounts[0]?.campaignStatus, "reassigning");
+    assert.equal(stored(store).accounts[0]?.campaignAttempts, undefined);
     assert.equal(calls.some((call) => call.path.endsWith("/reassign")), false);
+  });
+
+  it("fails the handoff when SailPoint reports the reassignment failed", async () => {
+    const store = memoryStore();
+    await recordCustomer(store);
+    const calls: Call[] = [];
+    store.rows.set(expiryKey(TASK), {
+      ...stored(store),
+      accounts: [{
+        ...stored(store).accounts[0],
+        campaignStatus: "reassigning",
+        campaignId: "camp-1",
+        certificationId: "cert-1",
+        reassignTaskId: "task-1",
+      }],
+    });
+    await advanceTestDriveCampaigns(store, api({
+      calls,
+      campaign: { id: "camp-1", name: "SAF Test Drive machine accounts 1", status: "ACTIVE", totalCertifications: 1 },
+      certifications: [{ id: "cert-1", reviewer: { id: "owner-1" } }],
+      task: { id: "task-1", status: "ERROR", errors: ["The certification could not be reassigned."] },
+    }), { env: { READONLY_CERT_ENABLED: "true" } });
+    assert.equal(stored(store).accounts[0]?.campaignStatus, "failed");
+    assert.match(stored(store).accounts[0]?.campaignError ?? "", /could not be reassigned/);
+  });
+
+  it("resumes a handoff that was marked failed while the review was still moving", async () => {
+    const store = memoryStore();
+    await recordCustomer(store);
+    store.rows.set(expiryKey(TASK), {
+      ...stored(store),
+      accounts: [{
+        ...stored(store).accounts[0],
+        campaignStatus: "failed",
+        campaignId: "camp-1",
+        certificationId: "cert-1",
+        campaignAttempts: 8,
+        campaignError: "The certification is still with its account owner.",
+      }],
+    });
+    const state = {
+      calls: [] as Call[],
+      campaign: { id: "camp-1", name: "SAF Test Drive machine accounts 1", status: "ACTIVE", totalCertifications: 1 },
+      certifications: [{ id: "cert-1", reviewer: { id: "identity-1" } }],
+    };
+    const resumed = await advanceTestDriveCampaigns(store, api(state), { env: { READONLY_CERT_ENABLED: "true" } });
+    assert.equal(resumed.advanced, 1);
+    assert.equal(stored(store).accounts[0]?.campaignStatus, "active");
   });
 
   it("closes the campaign record on deprovision without calling SailPoint", async () => {

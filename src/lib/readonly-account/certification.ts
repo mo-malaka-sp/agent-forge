@@ -4,6 +4,7 @@ import {
   findCampaignByName,
   findSourceId,
   getCampaign,
+  getCertificationTask,
   listCampaignCertifications,
   reassignCertification,
   sharedCampaignName,
@@ -24,6 +25,8 @@ const SHARED_CAMPAIGN_KEY = "READONLY_CERT_CAMPAIGN";
 const MAX_CAMPAIGNS_PER_TICK = 3;
 const MAX_CAMPAIGN_ATTEMPTS = 8;
 const SHARED_CAMPAIGN_DAYS = 90;
+const HANDOFF_WAIT_ERROR = "The certification is still with its account owner.";
+const TASK_FAILURE = new Set(["ERROR", "FAILED"]);
 
 type SharedCampaign = { campaignId: string; batch: number };
 
@@ -57,11 +60,31 @@ export function campaignStatusText(record: ExpiryRecord): string {
   return parts.join(". ");
 }
 
+function waitingOnHandoff(entry: ExpiryAccount): boolean {
+  return entry.campaignStatus === "failed" && entry.campaignError === HANDOFF_WAIT_ERROR && Boolean(entry.certificationId);
+}
+
 function building(entry: ExpiryAccount): boolean {
-  if (!entry.campaignStatus || !BUILDING.has(entry.campaignStatus) || entry.removedAt || !entry.identityId) {
+  if (!entry.campaignStatus || entry.removedAt || !entry.identityId) {
+    return false;
+  }
+  if (waitingOnHandoff(entry)) {
+    return true;
+  }
+  if (!BUILDING.has(entry.campaignStatus)) {
     return false;
   }
   return entry.campaignStatus !== "failed" || (entry.campaignAttempts ?? 0) < MAX_CAMPAIGN_ATTEMPTS;
+}
+
+function resumeHandoff(entry: ExpiryAccount): ExpiryAccount {
+  if (!waitingOnHandoff(entry)) {
+    return entry;
+  }
+  const { campaignError: _error, campaignAttempts: _attempts, ...rest } = entry;
+  void _error;
+  void _attempts;
+  return { ...rest, campaignStatus: "reassigning" };
 }
 
 function note(entry: ExpiryAccount, error: unknown): ExpiryAccount {
@@ -169,13 +192,24 @@ async function assignWhenReady(
   if (entry.campaignStatus === "reassigning" && entry.certificationId) {
     const certifications = await listCampaignCertifications(client, campaignId);
     const owned = certifications.find((item) => item.reviewerId === identityId);
-    if (!owned) {
-      return {
-        entry: note(entry, new Error("The certification is still with its account owner.")),
-        shared,
-      };
+    if (owned) {
+      return { entry: withoutCampaignError(entry, owned.id), shared };
     }
-    return { entry: withoutCampaignError(entry, owned.id), shared };
+    const taskId = entry.reassignTaskId;
+    if (taskId) {
+      const task = await getCertificationTask(client, taskId);
+      if (task && (TASK_FAILURE.has(task.status) || task.error)) {
+        return {
+          entry: {
+            ...entry,
+            campaignStatus: "failed",
+            campaignError: (task.error || "SailPoint could not reassign the certification.").slice(0, 200),
+          },
+          shared,
+        };
+      }
+    }
+    return { entry, shared };
   }
   const campaign = await getCampaign(client, campaignId);
   if (!campaign) {
@@ -224,14 +258,19 @@ async function handOffCertification(
     }
     return nextBatch(client, store, entry, sourceId, shared);
   }
-  await reassignCertification(client, {
+  const reassignTaskId = await reassignCertification(client, {
     campaignId: campaign.id,
     certificationId: next.id,
     identityId,
   });
   reserved.add(next.id);
   return {
-    entry: { ...entry, certificationId: next.id, campaignStatus: "reassigning" },
+    entry: {
+      ...entry,
+      certificationId: next.id,
+      campaignStatus: "reassigning",
+      ...(reassignTaskId ? { reassignTaskId } : {}),
+    },
     shared,
   };
 }
@@ -252,14 +291,15 @@ async function stepAccount(
   shared: SharedCampaign | null,
   reserved: Set<string>,
 ): Promise<{ entry: ExpiryAccount; shared: SharedCampaign | null }> {
-  if ((entry.campaignAttempts ?? 0) >= MAX_CAMPAIGN_ATTEMPTS) {
-    return { entry: { ...entry, campaignStatus: "failed" }, shared };
+  const current = resumeHandoff(entry);
+  if (current.campaignStatus === "failed" && (current.campaignAttempts ?? 0) >= MAX_CAMPAIGN_ATTEMPTS) {
+    return { entry: current, shared };
   }
   try {
-    if (!entry.campaignId || entry.campaignStatus === "pending") {
-      return await attachSharedCampaign(client, store, entry, sourceId, shared);
+    if (!current.campaignId || current.campaignStatus === "pending") {
+      return await attachSharedCampaign(client, store, current, sourceId, shared);
     }
-    return await assignWhenReady(client, store, entry, sourceId, shared, reserved);
+    return await assignWhenReady(client, store, current, sourceId, shared, reserved);
   } catch (error) {
     console.error(
       JSON.stringify({
@@ -270,7 +310,7 @@ async function stepAccount(
         error: error instanceof Error ? error.message : "unknown_error",
       }),
     );
-    return { entry: note(entry, error), shared };
+    return { entry: note(current, error), shared };
   }
 }
 
