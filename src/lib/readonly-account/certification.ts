@@ -1,16 +1,16 @@
 import {
   activateCampaign,
-  campaignName,
   createMachineAccountCampaign,
-  deleteCampaign,
   findCampaignByName,
   findSourceId,
   getCampaign,
   listCampaignCertifications,
   reassignCertification,
+  sharedCampaignName,
   type CampaignApi,
+  type CampaignCertification,
+  type MachineCampaign,
 } from "@/lib/saf-poc/campaigns";
-import { SailPointApiError } from "@/lib/saf-poc/sailpoint";
 import {
   EXPIRY_PREFIX,
   expiryKey,
@@ -20,8 +20,12 @@ import {
 import type { SafPocStore } from "@/lib/saf-poc/storage";
 
 export const CERT_SOURCE_NAME = "AD GMSA Accounts";
+const SHARED_CAMPAIGN_KEY = "READONLY_CERT_CAMPAIGN";
 const MAX_CAMPAIGNS_PER_TICK = 3;
 const MAX_CAMPAIGN_ATTEMPTS = 8;
+const SHARED_CAMPAIGN_DAYS = 90;
+
+type SharedCampaign = { campaignId: string; batch: number };
 
 export function machineCertEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.READONLY_CERT_ENABLED === "true";
@@ -71,89 +75,191 @@ function note(entry: ExpiryAccount, error: unknown): ExpiryAccount {
   };
 }
 
-async function ensureCampaign(
+function campaignDeadline(from = new Date()): string {
+  const date = new Date(from.getTime());
+  date.setUTCDate(date.getUTCDate() + SHARED_CAMPAIGN_DAYS);
+  return date.toISOString();
+}
+
+function withoutCampaignError(entry: ExpiryAccount, certificationId: string): ExpiryAccount {
+  const { campaignError: _error, ...rest } = entry;
+  void _error;
+  return { ...rest, certificationId, campaignStatus: "active" };
+}
+
+function reservedCertificationIds(documents: Array<{ value: ExpiryRecord | null }>): Set<string> {
+  const reserved = new Set<string>();
+  for (const document of documents) {
+    for (const account of document.value?.accounts ?? []) {
+      if (account.certificationId) {
+        reserved.add(account.certificationId);
+      }
+    }
+  }
+  return reserved;
+}
+
+async function rememberCampaign(store: SafPocStore, shared: SharedCampaign): Promise<void> {
+  await store.put<SharedCampaign>(SHARED_CAMPAIGN_KEY, shared);
+}
+
+async function openCampaign(
   client: CampaignApi,
-  record: ExpiryRecord,
-  index: number,
-  entry: ExpiryAccount,
+  store: SafPocStore,
   sourceId: string,
-): Promise<ExpiryAccount> {
-  const name = campaignName(record.taskGid, index);
-  const existing = entry.campaignId ? await getCampaign(client, entry.campaignId) : await findCampaignByName(client, name);
+  batch: number,
+): Promise<SharedCampaign> {
+  const name = sharedCampaignName(batch);
+  const existing = await findCampaignByName(client, name);
   const campaign =
     existing ??
     (await createMachineAccountCampaign(client, {
       name,
       sourceId,
-      deadline: entry.expiresAt,
+      deadline: campaignDeadline(),
     }));
-  return { ...entry, campaignId: campaign.id, campaignStatus: "creating" };
+  const shared = { campaignId: campaign.id, batch };
+  await rememberCampaign(store, shared);
+  return shared;
+}
+
+async function attachSharedCampaign(
+  client: CampaignApi,
+  store: SafPocStore,
+  entry: ExpiryAccount,
+  sourceId: string,
+  shared: SharedCampaign | null,
+): Promise<{ entry: ExpiryAccount; shared: SharedCampaign }> {
+  const current = shared ?? (await openCampaign(client, store, sourceId, 1));
+  const campaign = await getCampaign(client, current.campaignId);
+  const resolved = campaign ? current : await openCampaign(client, store, sourceId, current.batch);
+  return {
+    entry: { ...entry, campaignId: resolved.campaignId, campaignStatus: "creating" },
+    shared: resolved,
+  };
+}
+
+async function nextBatch(
+  client: CampaignApi,
+  store: SafPocStore,
+  entry: ExpiryAccount,
+  sourceId: string,
+  shared: SharedCampaign | null,
+): Promise<{ entry: ExpiryAccount; shared: SharedCampaign }> {
+  const opened = await openCampaign(client, store, sourceId, (shared?.batch ?? 1) + 1);
+  return {
+    entry: { ...entry, campaignId: opened.campaignId, campaignStatus: "creating" },
+    shared: opened,
+  };
 }
 
 async function assignWhenReady(
   client: CampaignApi,
+  store: SafPocStore,
   entry: ExpiryAccount,
-): Promise<ExpiryAccount> {
+  sourceId: string,
+  shared: SharedCampaign | null,
+  reserved: Set<string>,
+): Promise<{ entry: ExpiryAccount; shared: SharedCampaign | null }> {
   const campaignId = entry.campaignId;
   const identityId = entry.identityId;
   if (!campaignId || !identityId) {
-    return entry;
+    return { entry, shared };
   }
   if (entry.campaignStatus === "reassigning" && entry.certificationId) {
     const certifications = await listCampaignCertifications(client, campaignId);
     const owned = certifications.find((item) => item.reviewerId === identityId);
     if (!owned) {
-      return entry;
+      return {
+        entry: note(entry, new Error("The certification is still with its account owner.")),
+        shared,
+      };
     }
-    const { campaignError: _error, ...rest } = entry;
-    void _error;
-    return { ...rest, certificationId: owned.id, campaignStatus: "active" };
+    return { entry: withoutCampaignError(entry, owned.id), shared };
   }
   const campaign = await getCampaign(client, campaignId);
   if (!campaign) {
-    const { campaignId: _dropped, ...rest } = entry;
+    const { campaignId: _dropped, certificationId: _cert, ...rest } = entry;
     void _dropped;
-    return { ...rest, campaignStatus: "pending" };
+    void _cert;
+    if (shared?.campaignId === campaignId) {
+      await store.delete(SHARED_CAMPAIGN_KEY);
+    }
+    return { entry: { ...rest, campaignStatus: "pending" }, shared: shared?.campaignId === campaignId ? null : shared };
   }
   if (campaign.status === "STAGED") {
     await activateCampaign(client, campaignId);
-    return { ...entry, campaignStatus: "creating" };
+    return { entry: { ...entry, campaignStatus: "creating" }, shared };
   }
-  if (campaign.status !== "ACTIVE" && campaign.totalCertifications === 0) {
-    return { ...entry, campaignStatus: "creating" };
+  if (campaign.status !== "ACTIVE" || campaign.totalCertifications === 0) {
+    return { entry: { ...entry, campaignStatus: "creating" }, shared };
   }
-  const certifications = await listCampaignCertifications(client, campaignId);
+  const handed = await handOffCertification(client, store, entry, sourceId, campaign, shared, reserved);
+  return handed;
+}
+
+async function handOffCertification(
+  client: CampaignApi,
+  store: SafPocStore,
+  entry: ExpiryAccount,
+  sourceId: string,
+  campaign: MachineCampaign,
+  shared: SharedCampaign | null,
+  reserved: Set<string>,
+): Promise<{ entry: ExpiryAccount; shared: SharedCampaign | null }> {
+  const identityId = entry.identityId;
+  if (!identityId) {
+    return { entry, shared };
+  }
+  const certifications = await listCampaignCertifications(client, campaign.id);
   const owned = certifications.find((item) => item.reviewerId === identityId);
   if (owned) {
-    return { ...entry, certificationId: owned.id, campaignStatus: "active" };
+    reserved.add(owned.id);
+    return { entry: withoutCampaignError(entry, owned.id), shared };
   }
-  const next = certifications[0];
+  const next = firstFreeCertification(certifications, reserved);
   if (!next) {
-    return { ...entry, campaignStatus: "creating" };
+    if (certifications.length === 0) {
+      return { entry: { ...entry, campaignStatus: "creating" }, shared };
+    }
+    return nextBatch(client, store, entry, sourceId, shared);
   }
   await reassignCertification(client, {
-    campaignId,
+    campaignId: campaign.id,
     certificationId: next.id,
     identityId,
   });
-  return { ...entry, certificationId: next.id, campaignStatus: "reassigning" };
+  reserved.add(next.id);
+  return {
+    entry: { ...entry, certificationId: next.id, campaignStatus: "reassigning" },
+    shared,
+  };
+}
+
+function firstFreeCertification(
+  certifications: CampaignCertification[],
+  reserved: Set<string>,
+): CampaignCertification | null {
+  return certifications.find((item) => item.id && !reserved.has(item.id)) ?? null;
 }
 
 async function stepAccount(
   client: CampaignApi,
+  store: SafPocStore,
   record: ExpiryRecord,
-  index: number,
   entry: ExpiryAccount,
   sourceId: string,
-): Promise<ExpiryAccount> {
+  shared: SharedCampaign | null,
+  reserved: Set<string>,
+): Promise<{ entry: ExpiryAccount; shared: SharedCampaign | null }> {
   if ((entry.campaignAttempts ?? 0) >= MAX_CAMPAIGN_ATTEMPTS) {
-    return { ...entry, campaignStatus: "failed" };
+    return { entry: { ...entry, campaignStatus: "failed" }, shared };
   }
   try {
     if (!entry.campaignId || entry.campaignStatus === "pending") {
-      return await ensureCampaign(client, record, index, entry, sourceId);
+      return await attachSharedCampaign(client, store, entry, sourceId, shared);
     }
-    return await assignWhenReady(client, entry);
+    return await assignWhenReady(client, store, entry, sourceId, shared, reserved);
   } catch (error) {
     console.error(
       JSON.stringify({
@@ -164,11 +270,11 @@ async function stepAccount(
         error: error instanceof Error ? error.message : "unknown_error",
       }),
     );
-    return note(entry, error);
+    return { entry: note(entry, error), shared };
   }
 }
 
-// Creates one AD GMSA campaign per Test Drive account and reassigns its certification.
+// Reuses one AD GMSA campaign and reassigns a single certification to each Test Drive account.
 // Runs from the one-minute tick, after the credentials DM has already been sent.
 export async function advanceTestDriveCampaigns(
   store: SafPocStore,
@@ -186,6 +292,8 @@ export async function advanceTestDriveCampaigns(
   let failed = 0;
   const updated: string[] = [];
   let sourceId = "";
+  let shared = await store.get<SharedCampaign>(SHARED_CAMPAIGN_KEY);
+  const reserved = reservedCertificationIds(documents);
   for (const document of documents) {
     const record = document.value;
     if (!record || record.removedAt) {
@@ -204,7 +312,9 @@ export async function advanceTestDriveCampaigns(
         if (!sourceId) {
           sourceId = await findSourceId(client, certSourceName(env));
         }
-        next = await stepAccount(client, record, index, entry, sourceId);
+        const stepped = await stepAccount(client, store, record, entry, sourceId, shared, reserved);
+        next = stepped.entry;
+        shared = stepped.shared;
       } catch (error) {
         next = note(entry, error);
       }
@@ -222,19 +332,4 @@ export async function advanceTestDriveCampaigns(
     }
   }
   return { checked, advanced, failed, updated };
-}
-
-// Stops a campaign that has not been handed to the customer yet. A finished review is left alone.
-export async function stopMachineCampaign(client: CampaignApi, entry: ExpiryAccount): Promise<void> {
-  if (!entry.campaignId || entry.campaignStatus === "active" || entry.campaignStatus === "closed") {
-    return;
-  }
-  try {
-    await deleteCampaign(client, entry.campaignId);
-  } catch (error) {
-    if (error instanceof SailPointApiError && (error.status === 404 || error.status === 400 || error.status === 409)) {
-      return;
-    }
-    throw error;
-  }
 }

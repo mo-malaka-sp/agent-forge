@@ -41,6 +41,11 @@ export function campaignName(taskGid: string, index: number): string {
   return `SAF Test Drive ${taskGid}-${index}`;
 }
 
+// One campaign covers the whole source. Later accounts reuse it until its certifications are taken.
+export function sharedCampaignName(batch: number): string {
+  return `SAF Test Drive machine accounts ${batch}`;
+}
+
 export async function findSourceId(client: CampaignApi, name: string): Promise<string> {
   const sources = await client.listRecords(filtered("/sources/v1", `name eq ${quoted(name)}`));
   const match = sources.map(record).find((source) => text(source.name) === name);

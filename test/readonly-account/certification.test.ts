@@ -4,7 +4,6 @@ import { afterEach, describe, it } from "node:test";
 import {
   advanceTestDriveCampaigns,
   campaignStatusText,
-  stopMachineCampaign,
 } from "@/lib/readonly-account/certification";
 import {
   decideTestDriveExpiry,
@@ -111,7 +110,11 @@ function api(state: {
       }
       if (method === "POST" && path.endsWith("/reassign")) {
         const identityId = (body as { reassignTo?: { id?: string } }).reassignTo?.id ?? "";
-        state.certifications = [{ id: "cert-1", reviewer: { id: identityId } }];
+        const certificationId = (body as { certificationIds?: string[] }).certificationIds?.[0] ?? "cert-1";
+        const existing = state.certifications ?? [];
+        state.certifications = existing.some((item) => item.id === certificationId)
+          ? existing.map((item) => (item.id === certificationId ? { id: item.id, reviewer: { id: identityId } } : item))
+          : [...existing, { id: certificationId, reviewer: { id: identityId } }];
         return { id: "task-1", status: "QUEUED" };
       }
       if (method === "DELETE") {
@@ -247,30 +250,53 @@ describe("Machine account certification", () => {
     assert.match(stored(store).accounts[0]?.campaignError ?? "", /could not create/i);
   });
 
-  it("deletes an unfinished campaign on deprovision and leaves a finished one", async () => {
+  it("gives two accounts the same campaign", async () => {
+    process.env.READONLY_CERT_ENABLED = "true";
+    const store = memoryStore();
+    await recordTestDriveAccounts(store, {
+      taskGid: TASK,
+      slackUserId: REQUESTER,
+      createdAt: CREATED,
+      accountType: "external",
+      accounts: [
+        { account: "ada", signInName: "ada", identityId: "identity-1" },
+        { account: "bea", signInName: "bea", identityId: "identity-2" },
+      ],
+    });
     const calls: Call[] = [];
-    const state = { calls, campaign: { id: "camp-1", name: "x", status: "ACTIVE", totalCertifications: 1 } };
-    const client = api(state);
-    await stopMachineCampaign(client, {
-      account: "happy.panda2222",
-      signInName: "happy.panda2222",
-      identityId: "identity-1",
-      expiresAt: CREATED,
-      campaignId: "camp-1",
-      campaignStatus: "creating",
-    });
-    assert.equal(calls.some((call) => call.method === "DELETE"), true);
-    calls.length = 0;
-    await stopMachineCampaign(client, {
-      account: "happy.panda2222",
-      signInName: "happy.panda2222",
-      identityId: "identity-1",
-      expiresAt: CREATED,
-      campaignId: "camp-1",
-      campaignStatus: "active",
-    });
-    assert.equal(calls.length, 0);
+    const created = await advanceTestDriveCampaigns(store, api({ calls }), { env: { READONLY_CERT_ENABLED: "true" } });
+    assert.equal(created.advanced, 2);
+    assert.equal(calls.filter((call) => call.method === "POST" && call.path === "/v2025/campaigns").length, 1);
+    assert.equal(stored(store).accounts[0]?.campaignId, "camp-1");
+    assert.equal(stored(store).accounts[1]?.campaignId, "camp-1");
+  });
 
+  it("marks the handoff failed when the certification stays with its owner", async () => {
+    const store = memoryStore();
+    await recordCustomer(store);
+    const calls: Call[] = [];
+    const state = {
+      calls,
+      campaign: { id: "camp-1", name: "SAF Test Drive machine accounts 1", status: "ACTIVE", totalCertifications: 1 },
+      certifications: [{ id: "cert-1", reviewer: { id: "owner-1" } }],
+    };
+    store.rows.set(expiryKey(TASK), {
+      ...stored(store),
+      accounts: [{
+        ...stored(store).accounts[0],
+        campaignStatus: "reassigning",
+        campaignId: "camp-1",
+        certificationId: "cert-1",
+      }],
+    });
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+      await advanceTestDriveCampaigns(store, api(state), { env: { READONLY_CERT_ENABLED: "true" } });
+    }
+    assert.equal(stored(store).accounts[0]?.campaignStatus, "failed");
+    assert.equal(calls.some((call) => call.path.endsWith("/reassign")), false);
+  });
+
+  it("closes the campaign record on deprovision without calling SailPoint", async () => {
     process.env.READONLY_CERT_ENABLED = "true";
     const store = memoryStore();
     await recordCustomer(store);

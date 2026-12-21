@@ -7,7 +7,7 @@ import {
   refreshResetOtpDm,
   resetOtpStateFor,
 } from "@/lib/readonly-account/asana";
-import { advanceTestDriveCampaigns, stopMachineCampaign } from "@/lib/readonly-account/certification";
+import { advanceTestDriveCampaigns } from "@/lib/readonly-account/certification";
 import { finishTestDriveAnswers } from "@/lib/readonly-account/expiry";
 import { processResetRequests, type ResetDelivery } from "@/lib/readonly-account/reset-otp";
 import { replyToResponseUrl, sendRequesterMessage } from "@/lib/readonly-account/slack-dm";
@@ -41,18 +41,6 @@ async function POSTUnscoped(request: Request) {
     finishTestDriveAnswers(store, {
       loadTaskContext: (taskGid) => loadExpiryTaskContext(taskGid),
       deprovision: async (entry, opts) => {
-        if (!opts?.checkOnly) {
-          await stopMachineCampaign(sailPointClientForDesk(), entry).catch((error) => {
-            console.error(
-              JSON.stringify({
-                timestamp: new Date().toISOString(),
-                kind: "cert-campaign-stop",
-                account: entry.account,
-                error: error instanceof Error ? error.message : "unknown_error",
-              }),
-            );
-          });
-        }
         return removeTestDriveAccount(
           sailPointClientForDesk(),
           {
