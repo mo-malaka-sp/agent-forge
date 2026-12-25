@@ -701,13 +701,18 @@ export async function advanceTestDriveCampaigns(
       }
     }
     if (patches.size > 0) {
-      await updateExpiryRecord(store, record.taskGid, (latest) => ({
-        ...latest,
-        accounts: latest.accounts.map((account) => {
-          const patch = patches.get(account.account);
-          return patch ? mergeCampaign(account, patch) : account;
-        }),
-      }));
+      await updateExpiryRecord(store, record.taskGid, (latest) => {
+        if (latest.removedAt) {
+          return latest;
+        }
+        return {
+          ...latest,
+          accounts: latest.accounts.map((account) => {
+            const patch = patches.get(account.account);
+            return patch ? mergeCampaign(account, patch) : account;
+          }),
+        };
+      });
       updated.push(record.taskGid);
     }
   }

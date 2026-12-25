@@ -8,7 +8,7 @@ import {
   resetOtpStateFor,
 } from "@/lib/readonly-account/asana";
 import { advanceTestDriveCampaigns } from "@/lib/readonly-account/certification";
-import { finishTestDriveAnswers } from "@/lib/readonly-account/expiry";
+import { expiryKey, finishTestDriveAnswers, type ExpiryRecord } from "@/lib/readonly-account/expiry";
 import { processResetRequests, type ResetDelivery } from "@/lib/readonly-account/reset-otp";
 import { replyToResponseUrl, sendRequesterMessage } from "@/lib/readonly-account/slack-dm";
 import { removeTestDriveAccount } from "@/lib/readonly-account/tenant";
@@ -34,11 +34,13 @@ async function POSTUnscoped(request: Request) {
   if (!workerAuthorized(request.headers.get("x-agentforge-worker"))) {
     return safJson({ error: "Unauthorized." }, 401);
   }
-  // Run the expiry pass and the Asana pass independently so a slow deprovision never blocks
-  // Asana provisioning, and cap deprovisions per tick.
+  // Deprovision runs before certification. Both write the same expiry record and refresh the admin
+  // channel card; running them in parallel let certification overwrite removedAt and strip the
+  // deprovision confirmation from Slack.
   const store = getSafPocStore();
-  const [expiryResult, jobsResult, resetResult, certResult] = await Promise.allSettled([
-    finishTestDriveAnswers(store, {
+  let expiry: Awaited<ReturnType<typeof finishTestDriveAnswers>> | { error: string };
+  try {
+    expiry = await finishTestDriveAnswers(store, {
       loadTaskContext: (taskGid) => loadExpiryTaskContext(taskGid),
       deprovision: async (entry, opts) => {
         return removeTestDriveAccount(
@@ -55,9 +57,13 @@ async function POSTUnscoped(request: Request) {
       // An admin or system answer updates the admin channel message, with the names read from Asana.
       adminReply: async (taskGid, result) => {
         const context = await loadExpiryTaskContext(taskGid).catch(() => null);
-        await updateAdminAccountMessage(getSafPocStore(), taskGid, { context, status: result.message });
+        await updateAdminAccountMessage(store, taskGid, { context, status: result.message });
       },
-    }),
+    });
+  } catch (error) {
+    expiry = { error: error instanceof Error ? error.message : "unknown_error" };
+  }
+  const [jobsResult, resetResult, certResult] = await Promise.allSettled([
     finishPendingAsanaAccounts(),
     processResetRequests(store, {
       inspect: (input) => resetOtpStateFor(input),
@@ -67,16 +73,16 @@ async function POSTUnscoped(request: Request) {
     }),
     advanceTestDriveCampaigns(store, sailPointClientForDesk()).then(async (result) => {
       for (const taskGid of result.updated) {
+        const record = await store.get<ExpiryRecord>(expiryKey(taskGid));
+        if (record?.removedAt) {
+          continue;
+        }
         const context = await loadExpiryTaskContext(taskGid).catch(() => null);
         await updateAdminAccountMessage(store, taskGid, { context }).catch(() => undefined);
       }
       return result;
     }),
   ]);
-  const expiry =
-    expiryResult.status === "fulfilled"
-      ? expiryResult.value
-      : { error: expiryResult.reason instanceof Error ? expiryResult.reason.message : "unknown_error" };
   if (jobsResult.status === "rejected") {
     return safError(jobsResult.reason);
   }
