@@ -980,6 +980,11 @@ describe("removing a test drive account", () => {
     state.identityGone = true;
     assert.equal(await removeTestDriveAccount(client, input, { ...noWait, checkOnly: true }), "removed");
     assert.equal(calls.filter((call) => call.method === "DELETE").length, 0);
+
+    state.accountGone = true;
+    state.identityGone = false;
+    assert.equal(await removeTestDriveAccount(client, input, { ...noWait, checkOnly: true }), "removed");
+    assert.ok(calls.some((call) => call.method === "DELETE" && call.path === "/v3/identities/ident-1"));
   });
 
   it("surfaces SailPoint's refusal to remove the account", async () => {

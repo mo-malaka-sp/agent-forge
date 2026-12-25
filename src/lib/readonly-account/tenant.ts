@@ -852,7 +852,23 @@ export async function removeTestDriveAccount(
   for (let check = 1; check <= checks; check += 1) {
     const accountsLeft = (await testDriveSourceAccounts(client, sourceId, input)).length;
     const identityLeft = input.identityId ? await identityStillExists(client, input.identityId) : false;
-    if (accountsLeft === 0 && !identityLeft) {
+    if (accountsLeft === 0) {
+      if (identityLeft && input.identityId) {
+        try {
+          await client.request("DELETE", `/v3/identities/${encodeURIComponent(input.identityId)}`);
+        } catch (error) {
+          if (!(error instanceof SailPointApiError && error.status === 404)) {
+            console.warn(
+              JSON.stringify({
+                kind: "test-drive-deprovision-identity-delete",
+                account: input.accountName,
+                pass: "confirm",
+                error: error instanceof Error ? error.message : "unknown error",
+              }),
+            );
+          }
+        }
+      }
       console.info(
         JSON.stringify({
           kind: "test-drive-deprovision",
@@ -860,6 +876,7 @@ export async function removeTestDriveAccount(
           checks: check,
           checkOnly: Boolean(options.checkOnly),
           outcome: "removed",
+          ...(identityLeft ? { identityLingering: true } : {}),
         }),
       );
       return "removed";

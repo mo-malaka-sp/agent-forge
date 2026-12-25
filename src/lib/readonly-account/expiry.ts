@@ -780,7 +780,9 @@ export async function finishTestDriveAnswers(
           {
             now,
             context,
-            deprovision: (entry) => options.deprovision(entry, { checkOnly: true }),
+            // Full pass: if everything is already gone this returns not-found and closes; if only the
+            // identity row lingers, removeTestDriveAccount treats a missing TestDrive account as done.
+            deprovision: (entry, opts) => options.deprovision(entry, opts),
           },
         );
         result =
