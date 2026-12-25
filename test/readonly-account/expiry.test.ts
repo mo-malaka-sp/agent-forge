@@ -555,7 +555,7 @@ describe("Saved expiry answers", () => {
 });
 
 describe("Removing when SailPoint has nothing to remove", () => {
-  it("does not report removal when every account was not found", async () => {
+  it("closes the request when every account was already gone from SailPoint", async () => {
     const store = memorySafStore();
     await recordTwoAccounts(store);
     const result = await decideTestDriveExpiry(
@@ -563,10 +563,10 @@ describe("Removing when SailPoint has nothing to remove", () => {
       { taskGid: TASK, userId: REQUESTER, action: "deprovision" },
       { now: new Date("2026-12-15T11:00:00.000Z"), deprovision: async () => "not-found" },
     );
-    assert.equal(result.ok, false);
-    assert.match(result.message, /Could not find .*nothing was removed/);
-    assert.doesNotMatch(result.message, /will not sign in again/);
-    assert.equal(stored(store).removedAt, undefined);
+    assert.equal(result.ok, true);
+    assert.match(result.message, /de-provisioned/);
+    assert.match(result.message, /already gone from SailPoint/);
+    assert.ok(stored(store).removedAt);
   });
 
   it("names the customer and their emails in the removal message", async () => {
@@ -605,8 +605,8 @@ describe("Removing when SailPoint has nothing to remove", () => {
       },
     );
     assert.equal(result.ok, true);
-    assert.match(result.message, /^SAF Test Drive accounts have been de-provisioned for the following users happy\.panda2222@testmail\.identitysoon\.com\. Could not find `brave/);
-    assert.match(result.message, /Could not find `brave\.otter3333@testmail\.identitysoon\.com` in SailPoint\./);
+    assert.match(result.message, /de-provisioned for the following users happy\.panda2222@testmail\.identitysoon\.com, brave\.otter3333@testmail\.identitysoon\.com/);
+    assert.match(result.message, /1 were already gone from SailPoint/);
     assert.equal(stored(store).removedAt, "2026-12-15T11:00:00.000Z");
   });
 });
@@ -758,6 +758,28 @@ describe("Pending deprovision across ticks", () => {
     assert.equal(replies.length, 2);
     assert.equal(replies[0].replace, true);
     assert.match(replies[1].text, /took too long/);
+  });
+
+  it("closes the request when removal timed out but SailPoint already shows the accounts gone", async () => {
+    const store = memorySafStore();
+    await recordTwoAccounts(store);
+    const t0 = new Date("2026-12-15T11:00:00.000Z");
+    await requestTestDriveAnswer(
+      store,
+      { taskGid: TASK, userId: REQUESTER, action: "deprovision", responseUrl: "https://slack.test/r" },
+      t0,
+    );
+    const deprovision = async (_entry: ExpiryAccount, opts?: { checkOnly?: boolean }) =>
+      opts?.checkOnly ? ("removed" as const) : ("pending" as const);
+    await finishTestDriveAnswers(store, { now: new Date("2026-12-15T11:00:00.000Z"), deprovision, reply: async () => {} });
+    const summary = await finishTestDriveAnswers(store, {
+      now: new Date("2026-12-15T11:10:00.000Z"),
+      deprovision,
+      reply: async () => {},
+    });
+    assert.deepEqual(summary, { checked: 1, finished: 1, failed: 0, pending: 0 });
+    assert.ok(stored(store).removedAt);
+    assert.equal(stored(store).answer, undefined);
   });
 
   it("gives internal employee accounts a 90-calendar-day lifetime instead of never expiring", async () => {

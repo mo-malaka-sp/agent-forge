@@ -566,9 +566,9 @@ export async function decideTestDriveExpiry(
   // Accounts confirmed gone on an earlier tick count as removed and are not looked up again.
   const removed: string[] = [...(record.answer?.removedAccounts ?? [])];
   const alreadyRemoved = new Set(removed);
-  const missing: string[] = [];
   const pending: string[] = [];
   const alreadyRemoving = new Set(record.answer?.removingAccounts ?? []);
+  let alreadyGone = 0;
   for (const entry of targets) {
     if (alreadyRemoved.has(entry.account)) {
       continue;
@@ -579,8 +579,13 @@ export async function decideTestDriveExpiry(
       if (outcome === "pending") {
         pending.push(entry.account);
         alreadyRemoving.add(entry.account);
+      } else if (outcome === "not-found") {
+        // SailPoint already shows no account or identity. Close the AgentForge record so Slack
+        // stops looking live even though this pass did not send a delete.
+        removed.push(entry.account);
+        alreadyGone += 1;
       } else {
-        (outcome === "not-found" ? missing : removed).push(entry.account);
+        removed.push(entry.account);
       }
     } catch (error) {
       const reason = error instanceof Error ? error.message : "SailPoint did not remove the account.";
@@ -596,13 +601,6 @@ export async function decideTestDriveExpiry(
       });
     }
     return { ok: false, pending: true, message: `Still removing ${quotedList(pending)} from SailPoint.` };
-  }
-  if (removed.length === 0) {
-    // Nothing matched in SailPoint. Say so, rather than tell the requester an account was removed.
-    return {
-      ok: false,
-      message: `Could not find ${quotedList(missing)} in SailPoint, so nothing was removed. It may already be gone, or the request may name the wrong account. Ask an SE to check.`,
-    };
   }
   const removedAt = now.toISOString();
   if (singleIndex !== undefined) {
@@ -622,7 +620,12 @@ export async function decideTestDriveExpiry(
       accounts: record.accounts.map((entry) => closeBuildingCampaign(entry)),
     });
   }
-  const note = missing.length > 0 ? `. Could not find ${quotedList(missing)} in SailPoint.` : "";
+  const note =
+    alreadyGone > 0 && alreadyGone === removed.length
+      ? " They were already gone from SailPoint."
+      : alreadyGone > 0
+        ? ` (${alreadyGone} were already gone from SailPoint.)`
+        : "";
   return {
     ok: true,
     message: `${removedMessage(removed, options.context, source, input.actorName)}${note}`,
@@ -762,10 +765,37 @@ export async function finishTestDriveAnswers(
       Boolean(claimed.removingStartedAt) &&
       now.getTime() - Date.parse(claimed.removingStartedAt!) >= DEPROVISION_TIMEOUT_MS;
     if (timedOut) {
-      result = {
-        ok: false,
-        message: "SailPoint took too long to finish removing the account. Try the button again.",
-      };
+      // Deletion may have finished while every tick kept returning pending. Confirm once before failing.
+      try {
+        const settled = await decideTestDriveExpiry(
+          store,
+          {
+            taskGid: record.taskGid,
+            userId: record.slackUserId,
+            action: claimed.action,
+            source: claimed.source ?? "requester",
+            ...(claimed.actorName ? { actorName: claimed.actorName } : {}),
+            ...(claimed.accountIndex !== undefined ? { accountIndex: claimed.accountIndex } : {}),
+          },
+          {
+            now,
+            context,
+            deprovision: (entry) => options.deprovision(entry, { checkOnly: true }),
+          },
+        );
+        result =
+          settled.ok && !settled.pending
+            ? settled
+            : {
+                ok: false,
+                message: "SailPoint took too long to finish removing the account. Try the button again.",
+              };
+      } catch {
+        result = {
+          ok: false,
+          message: "SailPoint took too long to finish removing the account. Try the button again.",
+        };
+      }
     } else if (claimed.attempts > ANSWER_MAX_ATTEMPTS) {
       result = { ok: false, message: "Could not finish. Try the button again." };
     } else {
