@@ -47,7 +47,6 @@ export function renderOperatorReportCsv(report: OperatorAdoptionReport): string 
     "login_dates",
     "last_login_date",
     "password_set",
-    "test",
     "flags",
     "requester_slack_id",
     "on_tenant",
@@ -70,7 +69,6 @@ export function renderOperatorReportCsv(report: OperatorAdoptionReport): string 
       row.loginDateCount,
       row.lastLoginDate ?? "",
       row.passwordSet,
-      row.test,
       csvCell(row.flags.join("|")),
       row.requesterSlackUserId ?? "",
       row.onTenant,
@@ -87,14 +85,13 @@ export function renderOperatorReportHtml(report: OperatorAdoptionReport): string
   const links = report.asanaLinks;
   const rows = report.accounts
     .map((row) => {
-      const badge = row.test ? '<span class="badge test">Test</span>' : "";
       const flags = row.flags.map((flag) => `<span class="badge">${escapeHtml(flag)}</span>`).join(" ");
       const taskCell = links
         ? `<a href="${escapeHtml(asanaTaskFocusUrl(links.workspaceGid, links.projectGid, row.taskGid))}" target="_blank" rel="noopener noreferrer">Open task</a>`
         : `<span class="mono">${escapeHtml(row.taskGid)}</span>`;
       return `<tr>
         <td class="col-date">${escapeHtml(row.accountCreatedAt ?? "—")}</td>
-        <td>${escapeHtml(row.sandboxAccount)}${badge}</td>
+        <td>${escapeHtml(row.sandboxAccount)}</td>
         <td>${escapeHtml(row.company)}</td>
         <td>${escapeHtml(row.requestType)}</td>
         <td>${escapeHtml(row.asanaStatus)}</td>
@@ -140,7 +137,6 @@ export function renderOperatorReportHtml(report: OperatorAdoptionReport): string
     th.col-date, td.col-date { min-width: 6.5rem; white-space: nowrap; }
     .mono { font-family: ui-monospace, monospace; font-size: 12px; color: var(--muted); }
     .badge { display: inline-block; font-size: 10px; text-transform: uppercase; letter-spacing: .5px; padding: 2px 6px; border-radius: 4px; background: #eef2f8; color: var(--muted); margin-right: 4px; }
-    .badge.test { background: var(--pink); color: #fff; }
     .scroll { overflow-x: auto; }
   </style>
 </head>
@@ -157,11 +153,10 @@ export function renderOperatorReportHtml(report: OperatorAdoptionReport): string
       <div class="tile"><div class="label">Activated</div><div class="value">${t.activated}</div></div>
       <div class="tile"><div class="label">No snapshot</div><div class="value">${t.noSnapshot}</div></div>
       <div class="tile"><div class="label">Tenant only</div><div class="value">${t.onTenantOnly}</div></div>
-      <div class="tile"><div class="label">Test flagged</div><div class="value">${t.testAccounts}</div></div>
     </div>
     <p class="note"><strong>Columns:</strong> Type = Request For in Asana (internal, customer, partner); <em>unknown</em> = line missing or not recognized. Requester = <em>Requester</em> in the task description or <em>Submitter Name</em> custom field. Password = <em>yes</em> when a login snapshot saw the customer change off the initial one-time password. Created = tenant account date when known, else AgentForge expiry time, else Asana request date.</p>
     <p class="note"><strong>Login snapshot:</strong> a scheduled job (≤10 accounts per tick) reads SailPoint auth-user login and password-change dates for accounts listed on an AgentForge <em>expiry</em> record (<code>READONLY_EXPIRY#</code> in Dynamo, written when credentials are issued—not when an ISC account merely exists). <em>Login days</em> stay 0 when snapshot is off, there is no expiry row for that task, identity cannot be resolved, or the backlog has not polled that account today. Stored login records: ${r.loginSnapshotRecords}.</p>
-    <p class="note">Reconciliation: ${r.implementedWithoutSnapshot} implemented row(s) without snapshot · ${r.withoutExpiryRecord} implemented on tenant without AgentForge expiry record · ${r.tenantAccountsInPeriod} task(s) with tenant accounts in period · ${r.tenantAccountCount} Test Drive account(s) on tenant (${r.tenantLinkedToTaskCount} linked to a task via location${r.tenantScanError ? ` · tenant scan failed: ${escapeHtml(r.tenantScanError)}` : ""}).</p>
+    <p class="note">Reconciliation: ${r.implementedWithoutSnapshot} implemented row(s) without snapshot · ${r.withoutExpiryRecord} implemented on tenant without AgentForge expiry record · ${r.tenantAccountsInPeriod} task(s) with tenant accounts in period · ${r.tenantAccountCount} Test Drive account(s) on tenant (${r.tenantLinkedToTaskCount} linked to a task via location${r.tenantScanError ? ` · tenant scan failed: ${escapeHtml(r.tenantScanError)}` : ""}) · ${r.excludedSandboxRows} row(s) hidden via excluded sandbox list (report only; tenant unchanged).</p>
     <div class="scroll">
       <table>
         <thead><tr>

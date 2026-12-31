@@ -108,6 +108,9 @@ export function ReadonlyAccountPanel() {
   });
   const [reportTo, setReportTo] = useState(() => new Date().toISOString().slice(0, 10));
   const [reportPreview, setReportPreview] = useState("");
+  const [reportExcludedSandboxes, setReportExcludedSandboxes] = useState("");
+  const [reportExcludedSaved, setReportExcludedSaved] = useState<string | null>(null);
+  const [reportExcludedBusy, setReportExcludedBusy] = useState(false);
 
   async function resendDm() {
     setResendBusy(true);
@@ -149,6 +152,15 @@ export function ReadonlyAccountPanel() {
         // SailPoint may still be creating the identity.
       }
     }
+    void fetch("/api/readonly-account/report/exclusions")
+      .then((response) => response.json())
+      .then((payload: { sandboxes?: string[] }) => {
+        if (Array.isArray(payload.sandboxes)) {
+          setReportExcludedSandboxes(payload.sandboxes.join("\n"));
+        }
+      })
+      .catch(() => undefined);
+
     void fetch("/api/readonly-account/asana/desk")
       .then(async (response) => {
         if (cancelled) {
@@ -173,6 +185,32 @@ export function ReadonlyAccountPanel() {
       clearInterval(timer);
     };
   }, []);
+
+  async function saveReportExclusions() {
+    setReportExcludedBusy(true);
+    setReportExcludedSaved(null);
+    try {
+      const sandboxes = reportExcludedSandboxes
+        .split(/[\n,]+/)
+        .map((value) => value.trim())
+        .filter(Boolean);
+      const response = await fetch("/api/readonly-account/report/exclusions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ sandboxes }),
+      });
+      const body = (await response.json()) as { sandboxes?: string[]; error?: string };
+      if (!response.ok) {
+        throw new Error(body.error ?? `Save failed (${response.status}).`);
+      }
+      setReportExcludedSandboxes((body.sandboxes ?? sandboxes).join("\n"));
+      setReportExcludedSaved(`Saved ${body.sandboxes?.length ?? sandboxes.length} excluded sandbox(es).`);
+    } catch (error) {
+      setReportExcludedSaved(error instanceof Error ? error.message : "Save failed.");
+    } finally {
+      setReportExcludedBusy(false);
+    }
+  }
 
   function missingDeskInputs(): string[] {
     const missing: string[] = [];
@@ -544,9 +582,32 @@ export function ReadonlyAccountPanel() {
         <div className="space-y-2 rounded-md border border-zinc-200 p-3 dark:border-zinc-800">
           <p className="text-xs font-medium text-zinc-800 dark:text-zinc-200">Adoption report (company-level)</p>
           <p className="text-xs text-zinc-600 dark:text-zinc-400">
-            Leadership rollup (allowlisted users) or operator view (any Forge login): per sandbox account, internal
-            tests included; tasks on READONLY_REPORT_EXCLUDED_TASK_GIDS show a Test badge.
+            Leadership rollup (allowlisted users) or operator view (any signed-in Forge user): per sandbox account.
+            Excluded sandboxes below are hidden from the operator report only — accounts stay on the tenant.
           </p>
+          <label className="block space-y-1 text-xs">
+            <span className="text-zinc-500">Excluded sandbox accounts (one per line or comma-separated)</span>
+            <textarea
+              value={reportExcludedSandboxes}
+              onChange={(event) => setReportExcludedSandboxes(event.target.value)}
+              placeholder="daring.badger2964&#10;hugo.kim@testmail.identitysoon.com"
+              rows={4}
+              className="block w-full rounded-md border border-zinc-300 bg-white px-2 py-1.5 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-950"
+            />
+          </label>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={reportExcludedBusy}
+              onClick={() => void saveReportExclusions()}
+              className="rounded-md border border-zinc-300 px-3 py-1 text-xs font-medium disabled:opacity-50 dark:border-zinc-700"
+            >
+              {reportExcludedBusy ? "Saving…" : "Save excluded sandboxes"}
+            </button>
+            {reportExcludedSaved ? (
+              <span className="text-xs text-zinc-600 dark:text-zinc-400">{reportExcludedSaved}</span>
+            ) : null}
+          </div>
           <div className="flex flex-wrap gap-2 text-xs">
             <label className="space-y-1">
               <span className="text-zinc-500">From</span>

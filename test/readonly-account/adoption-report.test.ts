@@ -116,8 +116,8 @@ describe("adoption report funnel", () => {
       status: "Implemented",
       notes: customerNotes("Customer", "rep@sailpoint.com"),
     };
-    assert.equal(taskIncludedInAdoptionReport(internal, {}), false);
-    assert.equal(taskIncludedInAdoptionReport(staff, {}), false);
+    assert.equal(taskIncludedInAdoptionReport(internal), false);
+    assert.equal(taskIncludedInAdoptionReport(staff), false);
   });
 
   it("groups decline reasons", () => {
@@ -224,7 +224,7 @@ describe("login snapshot helpers", () => {
 });
 
 describe("operator adoption report", () => {
-  it("includes internal tasks and marks excluded tasks as test", () => {
+  it("includes internal tasks in the operator report", () => {
     const tasks = [
       {
         taskGid: "1000000000001",
@@ -254,13 +254,65 @@ describe("operator adoption report", () => {
       to: "2026-12-31",
       reportDate: "2026-12-31",
       doneStatus: "Implemented",
-      excludedTaskGids: ["1000000000001"],
     });
     assert.equal(report.accounts.length, 2);
     const internal = report.accounts.find((row) => row.sandboxAccount === "merry.llama7422");
-    assert.equal(internal?.test, true);
     assert.equal(internal?.requestType, "internal");
     assert.ok(internal?.flags.includes("no-snapshot"));
+  });
+
+  it("hides excluded sandbox accounts from the operator report", () => {
+    const tasks = [
+      {
+        taskGid: "1000000000005",
+        cohortDate: "2026-12-14",
+        status: "Implemented",
+        notes: "SANDBOX_ACCOUNT: old.sandbox1111\n",
+      },
+    ];
+    const hidden = buildOperatorAdoptionReport(tasks, [], [], new Map(), {
+      from: "2026-12-01",
+      to: "2026-12-31",
+      reportDate: "2026-12-31",
+      doneStatus: "Implemented",
+      excludedSandboxes: new Set(["old.sandbox1111"]),
+    });
+    assert.equal(hidden.accounts.length, 0);
+    assert.equal(hidden.reconciliation.excludedSandboxRows, 1);
+  });
+
+  it("matches login snapshot by sandbox username across tasks", () => {
+    const tasks = [
+      {
+        taskGid: "1111111111111",
+        cohortDate: "2026-12-30",
+        status: "Implemented",
+        notes: "SANDBOX_ACCOUNT: daring.badger2964\n",
+      },
+    ];
+    const logins = [
+      {
+        taskGid: "2222222222222",
+        username: "daring.badger2964",
+        identityId: "id-1",
+        tenant: "t",
+        passwordSetAt: "2026-12-30",
+        loginDates: ["2026-12-30"],
+        lastCheckedAt: "2026-12-31T00:00:00.000Z",
+        extensionCount: 0,
+        endedAt: null,
+        endReason: null,
+      },
+    ];
+    const report = buildOperatorAdoptionReport(tasks, [], logins, new Map(), {
+      from: "2026-12-01",
+      to: "2026-12-31",
+      reportDate: "2026-12-31",
+      doneStatus: "Implemented",
+    });
+    assert.equal(report.accounts[0]!.loginDateCount, 1);
+    assert.ok(report.accounts[0]!.flags.includes("activated"));
+    assert.equal(report.totals.activated, 1);
   });
 
   it("reads sandbox accounts from Asana notes and marks on-tenant when the row name is unknown", () => {
@@ -278,7 +330,6 @@ describe("operator adoption report", () => {
       to: "2026-12-31",
       reportDate: "2026-12-31",
       doneStatus: "Implemented",
-      excludedTaskGids: [],
     });
     assert.equal(fromNotes.accounts.length, 1);
     assert.equal(fromNotes.accounts[0]!.sandboxAccount, "jolly.tiger1234");
@@ -301,7 +352,6 @@ describe("operator adoption report", () => {
         to: "2026-12-31",
         reportDate: "2026-12-31",
         doneStatus: "Implemented",
-        excludedTaskGids: [],
       },
     );
     assert.equal(withField.accounts[0]!.requester, "Tim Baker");
@@ -316,7 +366,6 @@ describe("operator adoption report", () => {
         to: "2026-12-31",
         reportDate: "2026-12-31",
         doneStatus: "Implemented",
-        excludedTaskGids: [],
       },
     );
     assert.equal(fromTenant.accounts[0]!.sandboxAccount, "jolly.tiger1234");
@@ -341,7 +390,6 @@ describe("operator adoption report", () => {
       to: "2026-12-31",
       reportDate: "2026-12-31",
       doneStatus: "Implemented",
-      excludedTaskGids: [],
       tenantByAccountId,
     });
     assert.equal(report.accounts[0]!.onTenant, true);

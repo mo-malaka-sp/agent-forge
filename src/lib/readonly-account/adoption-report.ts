@@ -32,7 +32,6 @@ export type AdoptionReportOptions = {
   reportDate: string;
   doneStatus: string;
   declinedStatus: string;
-  excludedTaskGids?: string[];
   previewTaskGids?: string[];
   aliases?: CompanyAliasEntry[];
   now?: Date;
@@ -101,13 +100,7 @@ function sailPointStaffEmailInRequest(notes: string): boolean {
   return contactEmailsFromNotes(notes).some((email) => email.endsWith("@sailpoint.com"));
 }
 
-export function taskIncludedInAdoptionReport(
-  task: AdoptionReportTask,
-  options: Pick<AdoptionReportOptions, "excludedTaskGids">,
-): boolean {
-  if (options.excludedTaskGids?.includes(task.taskGid)) {
-    return false;
-  }
+export function taskIncludedInAdoptionReport(task: AdoptionReportTask): boolean {
   if (isInternalRequest(task.notes)) {
     return false;
   }
@@ -157,7 +150,6 @@ export function buildAdoptionReport(
   options: AdoptionReportOptions,
 ): AdoptionReportResult {
   const aliases = options.aliases ?? [];
-  const excluded = new Set(options.excludedTaskGids ?? []);
   const preview = new Set(options.previewTaskGids ?? []);
   const done = options.doneStatus.trim().toLowerCase();
   const declined = options.declinedStatus.trim().toLowerCase();
@@ -166,7 +158,7 @@ export function buildAdoptionReport(
 
   const cohortTasks = tasks.filter(
     (task) =>
-      taskIncludedInAdoptionReport(task, options) &&
+      taskIncludedInAdoptionReport(task) &&
       dateInRange(task.cohortDate, options.from, options.to),
   );
 

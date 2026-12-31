@@ -17,12 +17,10 @@ import {
 } from "@/lib/readonly-account/operator-adoption-report";
 import { findAsanaDriveAccounts } from "@/lib/readonly-account/tenant";
 
-export function excludedReportTaskGids(env: NodeJS.ProcessEnv = process.env): string[] {
-  return (env.READONLY_REPORT_EXCLUDED_TASK_GIDS ?? "")
-    .split(",")
-    .map((value) => value.trim())
-    .filter((value) => /^[0-9]{5,20}$/.test(value));
-}
+import {
+  loadReportSandboxExclusions,
+  normalizeSandboxAccount,
+} from "@/lib/readonly-account/report-exclusions";
 
 export async function loadLoginRecords(store: SafPocStore): Promise<LoginRecord[]> {
   const docs = await store.list<LoginRecord>(LOGIN_SNAPSHOT_PREFIX);
@@ -59,6 +57,10 @@ function registerTenantAccount(
   };
   register(accountId);
   register(email);
+  const normalized = normalizeSandboxAccount(accountId);
+  if (normalized) {
+    register(normalized);
+  }
 }
 
 async function tenantAccountsByTask(): Promise<TenantScanResult> {
@@ -133,7 +135,6 @@ export async function buildAdoptionReportFromSources(
     reportDate: input.reportDate ?? now.toISOString().slice(0, 10),
     doneStatus: desk.doneStatus,
     declinedStatus: desk.declinedStatus,
-    excludedTaskGids: excludedReportTaskGids(),
     previewTaskGids: input.previewTaskGids,
     now,
   });
@@ -149,13 +150,15 @@ export async function buildOperatorReportFromSources(
   },
 ): Promise<OperatorAdoptionReport> {
   const desk = await loadAsanaDesk();
-  const [tasks, logins, expiryRecords, tenantScan, asanaLinks] = await Promise.all([
+  const [tasks, logins, expiryRecords, tenantScan, asanaLinks, exclusions] = await Promise.all([
     listAdoptionReportTasks({ desk }),
     loadLoginRecords(store),
     loadExpiryRecords(store),
     tenantAccountsByTask(),
     asanaReportLinkContext({ desk }),
+    loadReportSandboxExclusions(store),
   ]);
+  const excludedSandboxes = new Set(exclusions.sandboxes);
   const slackDisplayNames = await slackDisplayNamesForTasks(tasks, expiryRecords);
   const now = input.now ?? new Date();
   return buildOperatorAdoptionReport(tasks, expiryRecords, logins, tenantScan.byTask, {
@@ -163,7 +166,7 @@ export async function buildOperatorReportFromSources(
     to: input.to,
     reportDate: input.reportDate ?? now.toISOString().slice(0, 10),
     doneStatus: desk.doneStatus,
-    excludedTaskGids: excludedReportTaskGids(),
+    excludedSandboxes,
     now,
     asanaLinks,
     slackDisplayNames,

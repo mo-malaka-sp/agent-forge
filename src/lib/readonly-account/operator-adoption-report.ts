@@ -9,6 +9,7 @@ import {
 import type { AdoptionReportTask } from "@/lib/readonly-account/adoption-report";
 import { EXPIRY_PREFIX, type ExpiryAccount, type ExpiryRecord } from "@/lib/readonly-account/expiry";
 import type { LoginRecord } from "@/lib/readonly-account/login-snapshot";
+import { isSandboxExcluded, normalizeSandboxAccount } from "@/lib/readonly-account/report-exclusions";
 
 export type TenantAccountMeta = {
   taskGid: string;
@@ -34,7 +35,6 @@ export type OperatorAccountRow = {
   onTenant: boolean;
   requester: string;
   requesterSlackUserId: string | null;
-  test: boolean;
   flags: string[];
 };
 
@@ -53,7 +53,6 @@ export type OperatorAdoptionReport = {
     activated: number;
     noSnapshot: number;
     onTenantOnly: number;
-    testAccounts: number;
   };
   reconciliation: {
     tenantAccountsInPeriod: number;
@@ -63,6 +62,7 @@ export type OperatorAdoptionReport = {
     loginSnapshotRecords: number;
     withoutExpiryRecord: number;
     implementedWithoutSnapshot: number;
+    excludedSandboxRows: number;
   };
   asanaLinks: OperatorAsanaLinks | null;
   slackWorkspaceHost: string;
@@ -77,30 +77,38 @@ function accountKey(taskGid: string, sandboxAccount: string): string {
   return `${taskGid}#${sandboxAccount.trim().toLowerCase()}`;
 }
 
+function loginUsernameKey(sandboxAccount: string): string {
+  return normalizeSandboxAccount(sandboxAccount) || sandboxAccount.trim().toLowerCase();
+}
+
 function loginFor(
   logins: LoginRecord[],
   taskGid: string,
   sandboxAccount: string,
 ): LoginRecord | undefined {
-  const user = sandboxAccount.trim().toLowerCase();
-  return logins.find(
-    (record) => record.taskGid === taskGid && record.username.trim().toLowerCase() === user,
+  const user = loginUsernameKey(sandboxAccount);
+  const exact = logins.find(
+    (record) => record.taskGid === taskGid && loginUsernameKey(record.username) === user,
   );
+  if (exact) {
+    return exact;
+  }
+  const matches = logins.filter((record) => loginUsernameKey(record.username) === user);
+  if (matches.length === 0) {
+    return undefined;
+  }
+  return matches.sort((left, right) => right.lastCheckedAt.localeCompare(left.lastCheckedAt))[0];
 }
 
 function flagsFor(input: {
   implemented: boolean;
   login: LoginRecord | undefined;
   onTenant: boolean;
-  test: boolean;
   ended: boolean;
   passwordSet: boolean;
   activated: boolean;
 }): string[] {
   const flags: string[] = [];
-  if (input.test) {
-    flags.push("test");
-  }
   if (!input.implemented) {
     flags.push("not-implemented");
   }
@@ -141,7 +149,7 @@ function accountCreatedAtFor(
   implemented: boolean,
 ): string | null {
   if (sandboxAccount !== "(unknown account)") {
-    const fromTenant = tenantByAccountId.get(sandboxAccount.trim().toLowerCase())?.createdAt;
+    const fromTenant = tenantByAccountId.get(loginUsernameKey(sandboxAccount))?.createdAt;
     if (fromTenant) {
       return fromTenant;
     }
@@ -165,7 +173,7 @@ export function buildOperatorAdoptionReport(
     to: string;
     reportDate: string;
     doneStatus: string;
-    excludedTaskGids: string[];
+    excludedSandboxes?: Set<string>;
     now?: Date;
     asanaLinks?: OperatorAsanaLinks | null;
     slackDisplayNames?: Map<string, string>;
@@ -176,7 +184,7 @@ export function buildOperatorAdoptionReport(
   },
 ): OperatorAdoptionReport {
   const done = options.doneStatus.trim().toLowerCase();
-  const excluded = new Set(options.excludedTaskGids);
+  const excludedSandboxes = options.excludedSandboxes ?? new Set<string>();
   const cohortTasks = tasks.filter((task) => dateInRange(task.cohortDate, options.from, options.to));
   const expiryByTask = new Map(expiryRecords.map((record) => [record.taskGid, record]));
   const tenantByAccountId = options.tenantByAccountId ?? new Map<string, TenantAccountMeta>();
@@ -196,7 +204,7 @@ export function buildOperatorAdoptionReport(
     const implemented = task.status.trim().toLowerCase() === done;
     const requestType = requestTypeFromNotes(task.notes) ?? "unknown";
     const company = customerNameFromNotes(task.notes) || "—";
-    const sandboxKey = sandboxAccount.toLowerCase();
+    const sandboxKey = loginUsernameKey(sandboxAccount);
     const taskTenant = tenantByTask.get(task.taskGid) ?? [];
     const onTenant =
       Boolean(tenantByAccountId.get(sandboxKey)) ||
@@ -205,7 +213,6 @@ export function buildOperatorAdoptionReport(
     const passwordSet = Boolean(login?.passwordSetAt);
     const loginDates = login?.loginDates ?? [];
     const activated = loginDates.length > 0;
-    const test = excluded.has(task.taskGid);
     const expiry = expiryByTask.get(task.taskGid);
     const expiryAccount = expiry?.accounts.find(
       (entry) =>
@@ -230,12 +237,10 @@ export function buildOperatorAdoptionReport(
       accountCreatedAt: accountCreatedAtFor(sandboxAccount, task, expiry, tenantByAccountId, implemented),
       onTenant,
       ...requesterFields(task, expiry, slackNames),
-      test,
       flags: flagsFor({
         implemented,
         login,
         onTenant,
-        test,
         ended: Boolean(login?.endedAt),
         passwordSet,
         activated,
@@ -278,9 +283,11 @@ export function buildOperatorAdoptionReport(
     }
   }
 
-  const accounts = [...rows.values()].sort((left, right) =>
+  const allRows = [...rows.values()].sort((left, right) =>
     left.cohortDate.localeCompare(right.cohortDate) || left.sandboxAccount.localeCompare(right.sandboxAccount),
   );
+  const excludedFromReport = allRows.filter((row) => isSandboxExcluded(row.sandboxAccount, excludedSandboxes)).length;
+  const accounts = allRows.filter((row) => !isSandboxExcluded(row.sandboxAccount, excludedSandboxes));
 
   let withoutExpiryRecord = 0;
   for (const task of cohortTasks) {
@@ -306,7 +313,6 @@ export function buildOperatorAdoptionReport(
       activated: accounts.filter((row) => row.flags.includes("activated")).length,
       noSnapshot: accounts.filter((row) => row.flags.includes("no-snapshot")).length,
       onTenantOnly: accounts.filter((row) => row.flags.includes("tenant-only")).length,
-      testAccounts: accounts.filter((row) => row.test).length,
     },
     reconciliation: {
       tenantAccountsInPeriod: [...tenantByTask.keys()].filter((taskGid) =>
@@ -318,6 +324,7 @@ export function buildOperatorAdoptionReport(
       loginSnapshotRecords: options.loginSnapshotRecordCount ?? 0,
       withoutExpiryRecord,
       implementedWithoutSnapshot,
+      excludedSandboxRows: excludedFromReport,
     },
     asanaLinks: options.asanaLinks ?? null,
     slackWorkspaceHost: options.slackWorkspaceHost ?? "sailpoint.slack.com",
