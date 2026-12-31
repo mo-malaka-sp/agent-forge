@@ -25,6 +25,7 @@ import {
   sendDeclineThreadReply,
   sendTestDriveDm,
   sendTestDriveThreadReply,
+  isSlackMemberId,
   slackUserIdFromNotes,
   testDriveDmMessage,
 } from "@/lib/readonly-account/slack-dm";
@@ -41,7 +42,8 @@ import {
   type TenantRefs,
   type TestUser,
 } from "@/lib/readonly-account/tenant";
-import { recordTestDriveAccounts, type ExpiryTaskContext } from "@/lib/readonly-account/expiry";
+import type { AdoptionReportTask } from "@/lib/readonly-account/adoption-report";
+import { recordTestDriveAccounts, type ExpiryRecord, type ExpiryTaskContext } from "@/lib/readonly-account/expiry";
 
 type SailClient = ReturnType<typeof sailPointClientForDesk>;
 
@@ -764,9 +766,29 @@ export function customFieldTextByName(fields: AsanaCustomField[] | undefined, fi
   return (field?.text_value || field?.display_value || "").trim();
 }
 
-/** Requester from notes or the Submitter Name custom field (no Slack lookup). */
+/** Requester from notes or Submitter Name (not a raw Slack member id). */
 export function requesterDisplayName(notes: string, submitterFromField = ""): string {
-  return requesterNameFromNotes(notes) || cleanPersonLabel(submitterFromField) || "";
+  const fromNotes = requesterNameFromNotes(notes);
+  if (fromNotes) {
+    return fromNotes;
+  }
+  const field = submitterFromField.trim();
+  if (field && !isSlackMemberId(field)) {
+    return cleanPersonLabel(field);
+  }
+  return "";
+}
+
+export function slackUserIdFromTask(task: AdoptionReportTask, expiry?: ExpiryRecord): string {
+  const fromNotes = slackUserIdFromNotes(task.notes);
+  if (fromNotes) {
+    return fromNotes;
+  }
+  const submitter = task.submitterName?.trim() ?? "";
+  if (isSlackMemberId(submitter)) {
+    return submitter;
+  }
+  return expiry?.slackUserId?.trim() ?? "";
 }
 
 // Account emails are kept in their own block, outside the fulfillment block that Power Automate

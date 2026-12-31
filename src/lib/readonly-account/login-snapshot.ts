@@ -75,6 +75,21 @@ export function loginDatesFromAuthUser(authUser: AuthUserFields, existing: strin
   return [...dates].sort();
 }
 
+function quoted(value: string): string {
+  return `"${value.replaceAll('"', '\\"')}"`;
+}
+
+async function identityIdForUsername(client: IscClient, username: string): Promise<string | null> {
+  const user = username.trim();
+  if (!user) {
+    return null;
+  }
+  const path = `/identities/v1?filters=${encodeURIComponent(`alias eq ${quoted(user)}`)}`;
+  const rows = (await client.listRecords(path)) as Array<{ id?: string }>;
+  const id = rows[0]?.id?.trim() ?? "";
+  return id || null;
+}
+
 export async function readAuthUser(
   client: IscClient,
   identityId: string,
@@ -193,7 +208,7 @@ export function selectSnapshotCandidates(
     }
     const extensionCount = record.extensionCount ?? 0;
     for (const account of record.accounts) {
-      if (account.removedAt || !account.identityId) {
+      if (account.removedAt) {
         continue;
       }
       const username = accountUsername(account);
@@ -229,12 +244,20 @@ export async function snapshotOneAccount(
   const key = loginRecordKey(candidate.taskGid, username);
   const existing = await store.get<LoginRecord>(key);
   try {
-    const authUser = await readAuthUser(client, candidate.account.identityId!);
+    let identityId =
+      candidate.account.identityId?.trim() || existing?.identityId?.trim() || "";
+    if (!identityId) {
+      identityId = (await identityIdForUsername(client, username)) ?? "";
+    }
+    if (!identityId) {
+      return "failed";
+    }
+    const authUser = await readAuthUser(client, identityId);
     if (!authUser) {
       const ended: LoginRecord = {
         taskGid: candidate.taskGid,
         username,
-        identityId: candidate.account.identityId ?? "",
+        identityId,
         tenant,
         passwordSetAt: existing?.passwordSetAt ?? null,
         loginDates: existing?.loginDates ?? [],
@@ -249,7 +272,7 @@ export async function snapshotOneAccount(
     const record = mergeLoginRecord(existing, {
       taskGid: candidate.taskGid,
       username,
-      identityId: candidate.account.identityId ?? "",
+      identityId,
       tenant,
       extensionCount: candidate.extensionCount,
       authUser,

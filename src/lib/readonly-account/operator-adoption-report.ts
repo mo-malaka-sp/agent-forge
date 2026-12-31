@@ -3,6 +3,7 @@ import {
   requestTypeFromNotes,
   requesterDisplayName,
   sandboxAccountsFromNotes,
+  slackUserIdFromTask,
   type TestDriveRequestType,
 } from "@/lib/readonly-account/asana";
 import type { AdoptionReportTask } from "@/lib/readonly-account/adoption-report";
@@ -32,6 +33,7 @@ export type OperatorAccountRow = {
   accountCreatedAt: string | null;
   onTenant: boolean;
   requester: string;
+  requesterSlackUserId: string | null;
   test: boolean;
   flags: string[];
 };
@@ -63,6 +65,7 @@ export type OperatorAdoptionReport = {
     implementedWithoutSnapshot: number;
   };
   asanaLinks: OperatorAsanaLinks | null;
+  slackWorkspaceHost: string;
   accounts: OperatorAccountRow[];
 };
 
@@ -118,9 +121,16 @@ function flagsFor(input: {
   return flags;
 }
 
-function requesterLabel(task: AdoptionReportTask): string {
-  const name = requesterDisplayName(task.notes, task.submitterName ?? "");
-  return name || "—";
+function requesterFields(
+  task: AdoptionReportTask,
+  expiry: ExpiryRecord | undefined,
+  slackNames: Map<string, string>,
+): { requester: string; requesterSlackUserId: string | null } {
+  const slackUserId = slackUserIdFromTask(task, expiry);
+  const fromAsana = requesterDisplayName(task.notes, task.submitterName ?? "");
+  const fromSlack = slackUserId ? slackNames.get(slackUserId) ?? "" : "";
+  const requester = fromAsana || fromSlack || slackUserId || "—";
+  return { requester, requesterSlackUserId: slackUserId || null };
 }
 
 function accountCreatedAtFor(
@@ -158,6 +168,8 @@ export function buildOperatorAdoptionReport(
     excludedTaskGids: string[];
     now?: Date;
     asanaLinks?: OperatorAsanaLinks | null;
+    slackDisplayNames?: Map<string, string>;
+    slackWorkspaceHost?: string;
     tenantByAccountId?: Map<string, TenantAccountMeta>;
     loginSnapshotRecordCount?: number;
     tenantScan?: { accountCount: number; linkedTaskCount: number; error?: string };
@@ -168,6 +180,7 @@ export function buildOperatorAdoptionReport(
   const cohortTasks = tasks.filter((task) => dateInRange(task.cohortDate, options.from, options.to));
   const expiryByTask = new Map(expiryRecords.map((record) => [record.taskGid, record]));
   const tenantByAccountId = options.tenantByAccountId ?? new Map<string, TenantAccountMeta>();
+  const slackNames = options.slackDisplayNames ?? new Map<string, string>();
   const rows = new Map<string, OperatorAccountRow>();
 
   const upsert = (
@@ -216,7 +229,7 @@ export function buildOperatorAdoptionReport(
       endedAt: login?.endedAt ?? null,
       accountCreatedAt: accountCreatedAtFor(sandboxAccount, task, expiry, tenantByAccountId, implemented),
       onTenant,
-      requester: requesterLabel(task),
+      ...requesterFields(task, expiry, slackNames),
       test,
       flags: flagsFor({
         implemented,
@@ -307,6 +320,7 @@ export function buildOperatorAdoptionReport(
       implementedWithoutSnapshot,
     },
     asanaLinks: options.asanaLinks ?? null,
+    slackWorkspaceHost: options.slackWorkspaceHost ?? "sailpoint.slack.com",
     accounts,
   };
 }

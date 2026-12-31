@@ -5,6 +5,27 @@ const MAX_WAIT_MS = 30_000;
 const MAX_REASON_LENGTH = 400;
 // Slack Enterprise Grid can issue W-prefixed IDs as well as U-prefixed ones.
 const SLACK_USER_ID = /^[UW][A-Z0-9]{5,20}$/;
+
+export function isSlackMemberId(value: string): boolean {
+  return SLACK_USER_ID.test(value.trim());
+}
+
+/** Opens the member profile in the browser (Slack client if installed). */
+export function slackMemberProfileUrl(workspaceHost: string, slackUserId: string): string | null {
+  if (!isSlackMemberId(slackUserId)) {
+    return null;
+  }
+  const host = workspaceHost.trim().replace(/^https?:\/\//i, "").replace(/\/$/, "");
+  if (!host) {
+    return null;
+  }
+  return `https://${host}/team/${slackUserId}`;
+}
+
+export function slackWorkspaceHost(env: NodeJS.ProcessEnv = process.env): string {
+  const fromEnv = (env.SLACK_WORKSPACE_HOST ?? env.SLACK_TEAM_DOMAIN ?? "").trim();
+  return fromEnv || "sailpoint.slack.com";
+}
 const SLACK_USER_ID_LINE = /^\s*Slack User ID:\s*([UW][A-Z0-9]{5,20})\s*$/im;
 // Slack errors that can clear up on their own. Anything else is permanent for this request.
 const RETRYABLE_ERRORS = new Set(["ratelimited", "internal_error", "service_unavailable", "fatal_error", "request_timeout"]);
