@@ -8,6 +8,7 @@ import {
 } from "@/lib/readonly-account/asana";
 import type { AdoptionReportTask } from "@/lib/readonly-account/adoption-report";
 import { EXPIRY_PREFIX, type ExpiryAccount, type ExpiryRecord } from "@/lib/readonly-account/expiry";
+import type { IdentityActivityRecord } from "@/lib/readonly-account/identity-activity";
 import type { LoginRecord } from "@/lib/readonly-account/login-snapshot";
 import { isSandboxExcluded, normalizeSandboxAccount } from "@/lib/readonly-account/report-exclusions";
 
@@ -27,6 +28,10 @@ export type OperatorAccountRow = {
   loginDateCount: number;
   lastLoginDate: string | null;
   lastSeenAt: string | null;
+  /** Distinct UTC days with AUTH login-like events (ISC search), when collected. */
+  eventActiveDays: number | null;
+  loginEventCount: number | null;
+  sessionCount: number | null;
   passwordSet: boolean;
   lastSnapshotAt: string | null;
   extensionCount: number;
@@ -76,6 +81,30 @@ function dateInRange(date: string, from: string, to: string): boolean {
 
 function accountKey(taskGid: string, sandboxAccount: string): string {
   return `${taskGid}#${sandboxAccount.trim().toLowerCase()}`;
+}
+
+function activityFor(
+  activities: IdentityActivityRecord[],
+  taskGid: string,
+  sandboxAccount: string,
+  periodFrom: string,
+  periodTo: string,
+): IdentityActivityRecord | undefined {
+  const user = loginUsernameKey(sandboxAccount);
+  const matches = activities.filter(
+    (record) =>
+      loginUsernameKey(record.username) === user &&
+      record.periodFrom === periodFrom &&
+      record.periodTo === periodTo,
+  );
+  if (matches.length === 0) {
+    return undefined;
+  }
+  const exact = matches.find((record) => record.taskGid === taskGid);
+  if (exact) {
+    return exact;
+  }
+  return matches.sort((left, right) => right.collectedAt.localeCompare(left.collectedAt))[0];
 }
 
 function loginUsernameKey(sandboxAccount: string): string {
@@ -178,6 +207,7 @@ export function buildOperatorAdoptionReport(
   expiryRecords: ExpiryRecord[],
   logins: LoginRecord[],
   tenantByTask: Map<string, Array<{ accountId: string; createdAt?: string | null; identityId?: string }>>,
+  activities: IdentityActivityRecord[],
   options: {
     from: string;
     to: string;
@@ -229,6 +259,7 @@ export function buildOperatorAdoptionReport(
         entry.account.toLowerCase() === sandboxAccount.toLowerCase() ||
         entry.signInName.toLowerCase() === sandboxAccount.toLowerCase(),
     );
+    const activity = activityFor(activities, task.taskGid, sandboxAccount, options.from, options.to);
     rows.set(key, {
       taskGid: task.taskGid,
       cohortDate: task.cohortDate,
@@ -239,7 +270,10 @@ export function buildOperatorAdoptionReport(
       identityId: login?.identityId ?? account.identityId ?? null,
       loginDateCount: loginDates.length,
       lastLoginDate: loginDates.length > 0 ? loginDates[loginDates.length - 1]! : null,
-      lastSeenAt: login?.lastSeenAt ?? null,
+      lastSeenAt: activity?.lastSeenAt ?? login?.lastSeenAt ?? null,
+      eventActiveDays: activity?.distinctActiveDays ?? null,
+      loginEventCount: activity?.loginEventCount ?? null,
+      sessionCount: activity?.sessionCount ?? null,
       passwordSet,
       lastSnapshotAt: login?.lastCheckedAt ?? null,
       extensionCount: login?.extensionCount ?? expiry?.extensionCount ?? 0,

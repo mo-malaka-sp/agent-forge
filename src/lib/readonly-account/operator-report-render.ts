@@ -47,6 +47,9 @@ export function renderOperatorReportCsv(report: OperatorAdoptionReport): string 
     "login_dates",
     "last_login_date",
     "last_seen_at",
+    "event_active_days",
+    "login_events",
+    "sessions",
     "password_set",
     "flags",
     "requester_slack_id",
@@ -70,6 +73,9 @@ export function renderOperatorReportCsv(report: OperatorAdoptionReport): string 
       row.loginDateCount,
       row.lastLoginDate ?? "",
       row.lastSeenAt ?? "",
+      row.eventActiveDays ?? "",
+      row.loginEventCount ?? "",
+      row.sessionCount ?? "",
       row.passwordSet,
       csvCell(row.flags.join("|")),
       row.requesterSlackUserId ?? "",
@@ -100,7 +106,10 @@ export function renderOperatorReportHtml(report: OperatorAdoptionReport): string
         <td>${renderRequesterHtml(row, report.slackWorkspaceHost)}</td>
         <td class="num">${row.loginDateCount}</td>
         <td>${escapeHtml(row.lastLoginDate ?? "—")}</td>
-        <td class="col-date" title="Latest auth-user login timestamp from snapshot">${escapeHtml(row.lastSeenAt ? row.lastSeenAt.slice(0, 19).replace("T", " ") + " UTC" : "—")}</td>
+        <td class="col-date" title="Latest login from auth-user snapshot or ISC events">${escapeHtml(row.lastSeenAt ? row.lastSeenAt.slice(0, 19).replace("T", " ") + " UTC" : "—")}</td>
+        <td class="num" title="Distinct UTC days with AUTH login-like events (ISC search)">${row.eventActiveDays ?? "—"}</td>
+        <td class="num" title="Login-like AUTH events in report period">${row.loginEventCount ?? "—"}</td>
+        <td class="num" title="Login events grouped with 30-minute gap">${row.sessionCount ?? "—"}</td>
         <td title="Customer set their own password (SailPoint snapshot)">${row.passwordSet ? "yes" : "no"}</td>
         <td>${row.onTenant ? "yes" : "no"}</td>
         <td>${taskCell}</td>
@@ -157,12 +166,12 @@ export function renderOperatorReportHtml(report: OperatorAdoptionReport): string
       <div class="tile"><div class="label">No snapshot</div><div class="value">${t.noSnapshot}</div></div>
       <div class="tile"><div class="label">Tenant only</div><div class="value">${t.onTenantOnly}</div></div>
     </div>
-    <p class="note">${r.implementedWithoutSnapshot} implemented without login snapshot · ${r.tenantAccountCount} on Test Drive source · ${r.loginSnapshotRecords} login records in store${r.excludedSandboxRows > 0 ? ` · ${r.excludedSandboxRows} row(s) hidden by sandbox exclude list` : ""}${r.tenantScanError ? ` · tenant scan: ${escapeHtml(r.tenantScanError)}` : ""}</p>
+    <p class="note">${r.implementedWithoutSnapshot} implemented without login snapshot · ${r.tenantAccountCount} on Test Drive source · ${r.loginSnapshotRecords} login records in store · <strong>Event days / Logins / Sessions</strong> come from ISC Search (<code>type:AUTH</code>, login-like, 30‑min session gap) for up to 20 sandboxes per report load${r.excludedSandboxRows > 0 ? ` · ${r.excludedSandboxRows} row(s) hidden by sandbox exclude list` : ""}${r.tenantScanError ? ` · tenant scan: ${escapeHtml(r.tenantScanError)}` : ""}</p>
     <div class="scroll">
       <table>
         <thead><tr>
           <th class="col-date">Created</th><th>Sandbox account</th><th>Company</th><th title="Request For: internal, customer, partner">Type</th><th>Asana status</th><th>Requester</th>
-          <th class="num">Login days</th><th>Last login day</th><th>Last seen</th><th title="Set own password (snapshot)">Password</th><th>On tenant</th><th>Task</th><th>Flags</th>
+          <th class="num" title="UTC days from auth-user snapshot">Login days</th><th>Last login day</th><th>Last seen</th><th class="num" title="From ISC AUTH events">Event days</th><th class="num">Logins</th><th class="num">Sessions</th><th title="Set own password (snapshot)">Password</th><th>On tenant</th><th>Task</th><th>Flags</th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>

@@ -368,7 +368,7 @@ describe("operator adoption report", () => {
         ],
       },
     ];
-    const report = buildOperatorAdoptionReport(tasks, expiry, [], new Map([["1000000000001", [{ accountId: "merry.llama7422" }]]]), {
+    const report = buildOperatorAdoptionReport(tasks, expiry, [], new Map([["1000000000001", [{ accountId: "merry.llama7422" }]]]), [], {
       from: "2026-12-01",
       to: "2026-12-31",
       reportDate: "2026-12-31",
@@ -389,7 +389,7 @@ describe("operator adoption report", () => {
         notes: "SANDBOX_ACCOUNT: old.sandbox1111\n",
       },
     ];
-    const hidden = buildOperatorAdoptionReport(tasks, [], [], new Map(), {
+    const hidden = buildOperatorAdoptionReport(tasks, [], [], new Map(), [], {
       from: "2026-12-01",
       to: "2026-12-31",
       reportDate: "2026-12-31",
@@ -437,7 +437,7 @@ describe("operator adoption report", () => {
         endReason: null,
       },
     ];
-    const report = buildOperatorAdoptionReport(tasks, [], logins, new Map(), {
+    const report = buildOperatorAdoptionReport(tasks, [], logins, new Map(), [], {
       from: "2026-12-01",
       to: "2026-12-31",
       reportDate: "2026-12-31",
@@ -470,7 +470,7 @@ describe("operator adoption report", () => {
         endReason: null,
       },
     ];
-    const report = buildOperatorAdoptionReport(tasks, [], logins, new Map(), {
+    const report = buildOperatorAdoptionReport(tasks, [], logins, new Map(), [], {
       from: "2026-12-01",
       to: "2026-12-31",
       reportDate: "2026-12-31",
@@ -492,7 +492,7 @@ describe("operator adoption report", () => {
       },
     ];
     const tenant = new Map([["1000000000003", [{ accountId: "jolly.tiger1234" }]]]);
-    const fromNotes = buildOperatorAdoptionReport(tasks, [], [], tenant, {
+    const fromNotes = buildOperatorAdoptionReport(tasks, [], [], tenant, [], {
       from: "2026-12-01",
       to: "2026-12-31",
       reportDate: "2026-12-31",
@@ -514,6 +514,7 @@ describe("operator adoption report", () => {
       [],
       [],
       new Map(),
+      [],
       {
         from: "2026-12-01",
         to: "2026-12-31",
@@ -528,6 +529,7 @@ describe("operator adoption report", () => {
       [],
       [],
       tenant,
+      [],
       {
         from: "2026-12-01",
         to: "2026-12-31",
@@ -552,13 +554,32 @@ describe("operator adoption report", () => {
     const tenantByAccountId = new Map([
       ["alpha.beta9999", { taskGid: "", createdAt: "2026-12-13" }],
     ]);
-    const report = buildOperatorAdoptionReport(tasks, [], [], tenantByTask, {
+    const activities = [
+      {
+        taskGid: "9990000000001",
+        username: "alpha.beta9999",
+        identityId: "id-a",
+        periodFrom: "2026-12-01",
+        periodTo: "2026-12-31",
+        loginEventCount: 6,
+        authEventCount: 8,
+        sessionCount: 2,
+        distinctActiveDays: 3,
+        lastSeenAt: "2026-12-28T12:00:00.000Z",
+        firstSeenAt: "2026-12-22T12:00:00.000Z",
+        areaCounts: { Auth: 8 },
+        collectedAt: "2026-12-31T00:00:00.000Z",
+      },
+    ];
+    const report = buildOperatorAdoptionReport(tasks, [], [], tenantByTask, activities, {
       from: "2026-12-01",
       to: "2026-12-31",
       reportDate: "2026-12-31",
       doneStatus: "Implemented",
       tenantByAccountId,
     });
+    assert.equal(report.accounts[0]!.eventActiveDays, 3);
+    assert.equal(report.accounts[0]!.sessionCount, 2);
     assert.equal(report.accounts[0]!.onTenant, true);
     assert.equal(report.accounts[0]!.accountCreatedAt, "2026-12-13");
   });

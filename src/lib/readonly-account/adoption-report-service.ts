@@ -10,6 +10,12 @@ import {
 import { slackDisplayName, slackWorkspaceHost } from "@/lib/readonly-account/slack-dm";
 import { EXPIRY_PREFIX, type ExpiryRecord } from "@/lib/readonly-account/expiry";
 import {
+  ACTIVITY_SNAPSHOT_PREFIX,
+  activityRecordKey,
+  collectIdentityActivityForSandbox,
+  type IdentityActivityRecord,
+} from "@/lib/readonly-account/identity-activity";
+import {
   LOGIN_SNAPSHOT_PREFIX,
   OPERATOR_REPORT_AUTH_RECONCILE_LIMIT,
   reconcileLoginRecordFromAuth,
@@ -28,6 +34,11 @@ import { loadReportSandboxExclusions } from "@/lib/readonly-account/report-exclu
 export async function loadLoginRecords(store: SafPocStore): Promise<LoginRecord[]> {
   const docs = await store.list<LoginRecord>(LOGIN_SNAPSHOT_PREFIX);
   return docs.map((doc) => doc.value).filter(Boolean) as LoginRecord[];
+}
+
+export async function loadActivityRecords(store: SafPocStore): Promise<IdentityActivityRecord[]> {
+  const docs = await store.list<IdentityActivityRecord>(ACTIVITY_SNAPSHOT_PREFIX);
+  return docs.map((doc) => doc.value).filter(Boolean) as IdentityActivityRecord[];
 }
 
 export async function loadExpiryRecords(store: SafPocStore): Promise<ExpiryRecord[]> {
@@ -107,20 +118,19 @@ function bestLoginForUsername(logins: LoginRecord[], sandboxAccount: string): Lo
   return matches.sort((left, right) => right.loginDates.length - left.loginDates.length)[0];
 }
 
-async function reconcileLoginsForOperatorReport(
-  store: SafPocStore,
-  input: {
-    tasks: Awaited<ReturnType<typeof listAdoptionReportTasks>>;
-    expiryRecords: ExpiryRecord[];
-    logins: LoginRecord[];
-    from: string;
-    to: string;
-    doneStatus: string;
-  },
-): Promise<LoginRecord[]> {
+type ReconcileCandidate = { taskGid: string; username: string; extensionCount: number; score: number };
+
+function operatorReconcileCandidates(input: {
+  tasks: Awaited<ReturnType<typeof listAdoptionReportTasks>>;
+  expiryRecords: ExpiryRecord[];
+  logins: LoginRecord[];
+  from: string;
+  to: string;
+  doneStatus: string;
+}): ReconcileCandidate[] {
   const done = input.doneStatus.trim().toLowerCase();
   const expiryByTask = new Map(input.expiryRecords.map((record) => [record.taskGid, record]));
-  const candidates: Array<{ taskGid: string; username: string; extensionCount: number; score: number }> = [];
+  const candidates: ReconcileCandidate[] = [];
 
   for (const task of input.tasks) {
     if (task.cohortDate < input.from || task.cohortDate > input.to) {
@@ -137,9 +147,6 @@ async function reconcileLoginsForOperatorReport(
         continue;
       }
       const login = bestLoginForUsername(input.logins, username);
-      if (login && login.loginDates.length > 0) {
-        continue;
-      }
       const score = login?.passwordSetAt ? 2 : login ? 1 : 0;
       candidates.push({
         taskGid: task.taskGid,
@@ -149,8 +156,25 @@ async function reconcileLoginsForOperatorReport(
       });
     }
   }
-
   candidates.sort((left, right) => right.score - left.score);
+  return candidates;
+}
+
+async function reconcileLoginsForOperatorReport(
+  store: SafPocStore,
+  input: {
+    tasks: Awaited<ReturnType<typeof listAdoptionReportTasks>>;
+    expiryRecords: ExpiryRecord[];
+    logins: LoginRecord[];
+    from: string;
+    to: string;
+    doneStatus: string;
+  },
+): Promise<LoginRecord[]> {
+  const candidates = operatorReconcileCandidates(input).filter((item) => {
+    const login = bestLoginForUsername(input.logins, item.username);
+    return !login || login.loginDates.length === 0;
+  });
   const todo = candidates.slice(0, OPERATOR_REPORT_AUTH_RECONCILE_LIMIT);
   if (todo.length === 0) {
     return input.logins;
@@ -169,6 +193,52 @@ async function reconcileLoginsForOperatorReport(
     });
   }
   return loadLoginRecords(store);
+}
+
+async function collectActivityForOperatorReport(
+  store: SafPocStore,
+  input: {
+    tasks: Awaited<ReturnType<typeof listAdoptionReportTasks>>;
+    expiryRecords: ExpiryRecord[];
+    logins: LoginRecord[];
+    from: string;
+    to: string;
+    doneStatus: string;
+  },
+): Promise<IdentityActivityRecord[]> {
+  const todo = operatorReconcileCandidates(input).slice(0, OPERATOR_REPORT_AUTH_RECONCILE_LIMIT);
+  if (todo.length === 0) {
+    return loadActivityRecords(store);
+  }
+  const client = sailPointClientForDesk();
+  for (const item of todo) {
+    await collectIdentityActivityForSandbox(
+      {
+        taskGid: item.taskGid,
+        username: item.username,
+        periodFrom: input.from,
+        periodTo: input.to,
+        identityId: bestLoginForUsername(input.logins, item.username)?.identityId ?? null,
+      },
+      { client },
+    )
+      .then(async (record) => {
+        if (!record) {
+          return;
+        }
+        await store.put(activityRecordKey(item.taskGid, item.username), record);
+      })
+      .catch((error) => {
+        console.warn(
+          JSON.stringify({
+            kind: "operator-report-activity-collect",
+            username: item.username,
+            error: error instanceof Error ? error.message : "unknown_error",
+          }),
+        );
+      });
+  }
+  return loadActivityRecords(store);
 }
 
 async function slackDisplayNamesForTasks(
@@ -246,10 +316,18 @@ export async function buildOperatorReportFromSources(
     to: input.to,
     doneStatus: desk.doneStatus,
   });
+  const activities = await collectActivityForOperatorReport(store, {
+    tasks,
+    expiryRecords,
+    logins,
+    from: input.from,
+    to: input.to,
+    doneStatus: desk.doneStatus,
+  });
   const excludedSandboxes = new Set(exclusions.sandboxes);
   const slackDisplayNames = await slackDisplayNamesForTasks(tasks, expiryRecords);
   const now = input.now ?? new Date();
-  return buildOperatorAdoptionReport(tasks, expiryRecords, logins, tenantScan.byTask, {
+  return buildOperatorAdoptionReport(tasks, expiryRecords, logins, tenantScan.byTask, activities, {
     from: input.from,
     to: input.to,
     reportDate: input.reportDate ?? now.toISOString().slice(0, 10),
