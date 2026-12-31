@@ -26,6 +26,7 @@ export type OperatorAccountRow = {
   identityId: string | null;
   loginDateCount: number;
   lastLoginDate: string | null;
+  lastSeenAt: string | null;
   passwordSet: boolean;
   lastSnapshotAt: string | null;
   extensionCount: number;
@@ -226,9 +227,10 @@ export function buildOperatorAdoptionReport(
       requestType,
       asanaStatus: task.status,
       sandboxAccount,
-      identityId: account.identityId ?? login?.identityId ?? null,
+      identityId: login?.identityId ?? account.identityId ?? null,
       loginDateCount: loginDates.length,
       lastLoginDate: loginDates.length > 0 ? loginDates[loginDates.length - 1]! : null,
+      lastSeenAt: login?.lastSeenAt ?? null,
       passwordSet,
       lastSnapshotAt: login?.lastCheckedAt ?? null,
       extensionCount: login?.extensionCount ?? expiry?.extensionCount ?? 0,

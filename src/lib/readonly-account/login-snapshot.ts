@@ -20,11 +20,15 @@ export type LoginRecord = {
   tenant: string;
   passwordSetAt: string | null;
   loginDates: string[];
+  /** Latest auth-user login timestamp seen by the snapshot job (ISO). */
+  lastSeenAt: string | null;
   lastCheckedAt: string;
   extensionCount: number;
   endedAt: string | null;
   endReason: LoginEndReason | null;
 };
+
+export const TESTDRIVE_TESTMAIL_SUFFIX = "@testmail.identitysoon.com";
 
 export function loginSnapshotEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.READONLY_LOGIN_SNAPSHOT_ENABLED === "true";
@@ -78,19 +82,92 @@ export function loginDatesFromAuthUser(authUser: AuthUserFields, existing: strin
   return [...dates].sort();
 }
 
+function authTimestampMs(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return value;
+  }
+  if (typeof value === "string" && value.trim()) {
+    const parsed = Date.parse(value.trim());
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  return null;
+}
+
+export function lastSeenAtFromAuthUser(authUser: AuthUserFields): string | null {
+  const times: number[] = [];
+  for (const field of [authUser.lastLoginTimestamp, authUser.currentLoginTimestamp]) {
+    const ms = authTimestampMs(field);
+    if (ms !== null) {
+      times.push(ms);
+    }
+  }
+  if (times.length === 0) {
+    return null;
+  }
+  return new Date(Math.max(...times)).toISOString();
+}
+
 function quoted(value: string): string {
   return `"${value.replaceAll('"', '\\"')}"`;
 }
 
-async function identityIdForUsername(client: IscClient, username: string): Promise<string | null> {
-  const user = username.trim();
+export type IdentityListRow = { id?: string; alias?: string; name?: string };
+
+/** Filters tried in order when resolving a Test Drive sandbox sign-in id to an identity. */
+export function identitySearchFiltersForSignIn(signIn: string): string[] {
+  const user = signIn.trim();
+  if (!user || user === "(unknown account)") {
+    return [];
+  }
+  return [
+    `alias eq ${quoted(user)}`,
+    `alias eq ${quoted(`${user}${TESTDRIVE_TESTMAIL_SUFFIX}`)}`,
+    `name eq ${quoted(user)}`,
+    `name sw ${quoted(user)}`,
+    `alias sw ${quoted(`${user}@`)}`,
+  ];
+}
+
+/** Picks the identity row that matches the sandbox sign-in id (not another user on a broad search). */
+export function pickIdentityRowForSignIn(
+  rows: IdentityListRow[],
+  signIn: string,
+): IdentityListRow | null {
+  const want = signIn.trim().toLowerCase();
+  if (!want) {
+    return null;
+  }
+  for (const row of rows) {
+    const alias = (row.alias ?? "").trim().toLowerCase();
+    const name = (row.name ?? "").trim().toLowerCase();
+    if (alias === want || name === want) {
+      return row;
+    }
+    if (alias.startsWith(`${want}@`) || name.startsWith(`${want}@`)) {
+      return row;
+    }
+  }
+  return null;
+}
+
+export async function identityIdForSandboxSignIn(
+  client: IscClient,
+  signIn: string,
+): Promise<string | null> {
+  const user = signIn.trim();
   if (!user) {
     return null;
   }
-  const path = `/identities/v1?filters=${encodeURIComponent(`alias eq ${quoted(user)}`)}`;
-  const rows = (await client.listRecords(path)) as Array<{ id?: string }>;
-  const id = rows[0]?.id?.trim() ?? "";
-  return id || null;
+  for (const filter of identitySearchFiltersForSignIn(user)) {
+    const path = `/identities/v1?filters=${encodeURIComponent(filter)}`;
+    const rows = (await client.listRecords(path)) as IdentityListRow[];
+    const match = pickIdentityRowForSignIn(rows ?? [], user);
+    const id = match?.id?.trim() ?? "";
+    if (id) {
+      return id;
+    }
+  }
+  return null;
 }
 
 export async function readAuthUser(
@@ -141,6 +218,12 @@ export function mergeLoginRecord(
   const loginDates = input.authUser
     ? loginDatesFromAuthUser(input.authUser, existing?.loginDates ?? [])
     : (existing?.loginDates ?? []);
+  const seenFromAuth = input.authUser ? lastSeenAtFromAuthUser(input.authUser) : null;
+  let lastSeenAt = existing?.lastSeenAt ?? null;
+  if (seenFromAuth) {
+    lastSeenAt =
+      lastSeenAt && Date.parse(lastSeenAt) > Date.parse(seenFromAuth) ? lastSeenAt : seenFromAuth;
+  }
   return {
     taskGid: input.taskGid,
     username: input.username,
@@ -148,6 +231,7 @@ export function mergeLoginRecord(
     tenant: input.tenant,
     passwordSetAt,
     loginDates,
+    lastSeenAt,
     lastCheckedAt: input.now.toISOString(),
     extensionCount: input.extensionCount,
     endedAt: existing?.endedAt ?? null,
@@ -256,12 +340,19 @@ export async function snapshotOneAccount(
     let identityId =
       candidate.account.identityId?.trim() || existing?.identityId?.trim() || "";
     if (!identityId) {
-      identityId = (await identityIdForUsername(client, username)) ?? "";
+      identityId = (await identityIdForSandboxSignIn(client, username)) ?? "";
     }
     if (!identityId) {
       return "failed";
     }
-    const authUser = await readAuthUser(client, identityId);
+    let authUser = await readAuthUser(client, identityId);
+    if (!authUser) {
+      const resolved = await identityIdForSandboxSignIn(client, username);
+      if (resolved && resolved !== identityId) {
+        identityId = resolved;
+        authUser = await readAuthUser(client, identityId);
+      }
+    }
     if (!authUser) {
       const ended: LoginRecord = {
         taskGid: candidate.taskGid,
@@ -270,6 +361,7 @@ export async function snapshotOneAccount(
         tenant,
         passwordSetAt: existing?.passwordSetAt ?? null,
         loginDates: existing?.loginDates ?? [],
+        lastSeenAt: existing?.lastSeenAt ?? null,
         lastCheckedAt: now.toISOString(),
         extensionCount: candidate.extensionCount,
         endedAt: existing?.endedAt ?? now.toISOString(),
@@ -398,6 +490,7 @@ export async function closeLoginRecordsAfterDeprovision(
     tenant,
     passwordSetAt: null,
     loginDates: [],
+    lastSeenAt: null,
     lastCheckedAt: now.toISOString(),
     extensionCount: 0,
     endedAt: null,

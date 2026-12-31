@@ -15,9 +15,14 @@ import type { LoginRecord } from "@/lib/readonly-account/login-snapshot";
 import { reportOutputLooksLikeLeak } from "@/lib/readonly-account/report-leak";
 import { renderAdoptionReportCsv, renderAdoptionReportHtml } from "@/lib/readonly-account/report-render";
 import {
+  identityIdForSandboxSignIn,
+  identitySearchFiltersForSignIn,
+  lastSeenAtFromAuthUser,
   mergeLoginRecord,
+  pickIdentityRowForSignIn,
   selectSnapshotCandidates,
   LOGIN_SNAPSHOT_BATCH_SIZE,
+  TESTDRIVE_TESTMAIL_SUFFIX,
   utcDateFromAuthField,
   utcDateFromTimestamp,
 } from "@/lib/readonly-account/login-snapshot";
@@ -60,6 +65,7 @@ describe("adoption report funnel", () => {
         tenant: "company26548-poc",
         passwordSetAt: "2026-12-02T00:00:00.000Z",
         loginDates: ["2026-12-02", "2026-12-04"],
+        lastSeenAt: "2026-12-04T18:00:00.000Z",
         lastCheckedAt: "2026-12-04T10:00:00.000Z",
         extensionCount: 0,
         endedAt: null,
@@ -174,6 +180,7 @@ describe("login snapshot helpers", () => {
         tenant: "t",
         passwordSetAt: "2026-12-30",
         loginDates: [],
+        lastSeenAt: null,
         lastCheckedAt: "2026-12-31T08:00:00.000Z",
         extensionCount: 0,
         endedAt: null,
@@ -183,6 +190,69 @@ describe("login snapshot helpers", () => {
     const batch = selectSnapshotCandidates(records, logins, new Date("2026-12-31T15:00:00.000Z"));
     assert.equal(batch.length, 1);
     assert.equal(batch[0]!.account.signInName, "gentle.lemur4989");
+  });
+
+  it("resolves sandbox sign-in to testmail alias identity", () => {
+    const rows = [
+      {
+        id: "wrong",
+        alias: "calm.moose3963@testmail.identitysoon.com",
+        name: "calm.moose3963@testmail.identitysoon.com",
+      },
+      {
+        id: "a3be662091ba45749906084fcfe8ce2b",
+        alias: `calm.tiger9452${TESTDRIVE_TESTMAIL_SUFFIX}`,
+        name: `calm.tiger9452${TESTDRIVE_TESTMAIL_SUFFIX}`,
+      },
+    ];
+    const picked = pickIdentityRowForSignIn(rows, "calm.tiger9452");
+    assert.equal(picked?.id, "a3be662091ba45749906084fcfe8ce2b");
+    const filters = identitySearchFiltersForSignIn("calm.tiger9452");
+    assert.ok(filters.some((filter) => filter.includes(TESTDRIVE_TESTMAIL_SUFFIX)));
+  });
+
+  it("looks up identity id with fallback filters", async () => {
+    const calls: string[] = [];
+    const client = {
+      listRecords: async (path: string) => {
+        calls.push(path);
+        if (path.includes(encodeURIComponent(`alias eq "calm.tiger9452"`))) {
+          return [];
+        }
+        if (path.includes(encodeURIComponent(`alias eq "calm.tiger9452${TESTDRIVE_TESTMAIL_SUFFIX}"`))) {
+          return [{ id: "id-tiger", alias: `calm.tiger9452${TESTDRIVE_TESTMAIL_SUFFIX}` }];
+        }
+        return [];
+      },
+      request: async () => ({}),
+    };
+    const id = await identityIdForSandboxSignIn(client as never, "calm.tiger9452");
+    assert.equal(id, "id-tiger");
+    assert.ok(calls.length >= 2);
+  });
+
+  it("stores lastSeenAt from auth-user login timestamps", () => {
+    const record = mergeLoginRecord(null, {
+      taskGid: "1",
+      username: "calm.tiger9452",
+      identityId: "id",
+      tenant: "t",
+      extensionCount: 0,
+      authUser: {
+        lastLoginTimestamp: Date.parse("2026-12-31T10:00:00.000Z"),
+        currentLoginTimestamp: Date.parse("2026-12-31T22:15:00.000Z"),
+      },
+      now: new Date("2026-12-31T23:00:00.000Z"),
+    });
+    assert.equal(record.lastSeenAt, "2026-12-31T22:15:00.000Z");
+    assert.equal(
+      lastSeenAtFromAuthUser({
+        lastLoginTimestamp: Date.parse("2026-12-31T10:00:00.000Z"),
+        currentLoginTimestamp: Date.parse("2026-12-31T22:15:00.000Z"),
+      }),
+      "2026-12-31T22:15:00.000Z",
+    );
+    assert.deepEqual(record.loginDates, ["2026-12-31"]);
   });
 
   it("dedupes login dates on merge", () => {
@@ -248,6 +318,7 @@ describe("login snapshot helpers", () => {
       tenant: "t",
       passwordSetAt: null,
       loginDates: ["2026-12-01"],
+      lastSeenAt: null,
       lastCheckedAt: "2026-12-01T10:00:00.000Z",
       extensionCount: 0,
       endedAt: null,
@@ -346,6 +417,7 @@ describe("operator adoption report", () => {
         tenant: "t",
         passwordSetAt: "2026-12-30",
         loginDates: ["2026-12-30"],
+        lastSeenAt: "2026-12-30T20:00:00.000Z",
         lastCheckedAt: "2026-12-31T00:00:00.000Z",
         extensionCount: 0,
         endedAt: null,
@@ -359,6 +431,7 @@ describe("operator adoption report", () => {
       doneStatus: "Implemented",
     });
     assert.equal(report.accounts[0]!.loginDateCount, 1);
+    assert.equal(report.accounts[0]!.lastSeenAt, "2026-12-30T20:00:00.000Z");
     assert.ok(report.accounts[0]!.flags.includes("activated"));
     assert.equal(report.totals.activated, 1);
   });

@@ -46,6 +46,7 @@ export function renderOperatorReportCsv(report: OperatorAdoptionReport): string 
     "identity_id",
     "login_dates",
     "last_login_date",
+    "last_seen_at",
     "password_set",
     "flags",
     "requester_slack_id",
@@ -68,6 +69,7 @@ export function renderOperatorReportCsv(report: OperatorAdoptionReport): string 
       row.identityId ?? "",
       row.loginDateCount,
       row.lastLoginDate ?? "",
+      row.lastSeenAt ?? "",
       row.passwordSet,
       csvCell(row.flags.join("|")),
       row.requesterSlackUserId ?? "",
@@ -98,6 +100,7 @@ export function renderOperatorReportHtml(report: OperatorAdoptionReport): string
         <td>${renderRequesterHtml(row, report.slackWorkspaceHost)}</td>
         <td class="num">${row.loginDateCount}</td>
         <td>${escapeHtml(row.lastLoginDate ?? "—")}</td>
+        <td class="col-date" title="Latest auth-user login timestamp from snapshot">${escapeHtml(row.lastSeenAt ? row.lastSeenAt.slice(0, 19).replace("T", " ") + " UTC" : "—")}</td>
         <td title="Customer set their own password (SailPoint snapshot)">${row.passwordSet ? "yes" : "no"}</td>
         <td>${row.onTenant ? "yes" : "no"}</td>
         <td>${taskCell}</td>
@@ -159,7 +162,7 @@ export function renderOperatorReportHtml(report: OperatorAdoptionReport): string
       <table>
         <thead><tr>
           <th class="col-date">Created</th><th>Sandbox account</th><th>Company</th><th title="Request For: internal, customer, partner">Type</th><th>Asana status</th><th>Requester</th>
-          <th class="num">Login days</th><th>Last login</th><th title="Set own password (snapshot)">Password</th><th>On tenant</th><th>Task</th><th>Flags</th>
+          <th class="num">Login days</th><th>Last login day</th><th>Last seen</th><th title="Set own password (snapshot)">Password</th><th>On tenant</th><th>Task</th><th>Flags</th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>
