@@ -83,7 +83,7 @@ export function loginDatesFromAuthUser(authUser: AuthUserFields, existing: strin
 }
 
 function authTimestampMs(value: unknown): number | null {
-  if (typeof value === "number" && Number.isFinite(value)) {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
     return value;
   }
   if (typeof value === "string" && value.trim()) {
@@ -498,7 +498,7 @@ export async function closeLoginRecordsAfterDeprovision(
   });
 }
 
-export const OPERATOR_REPORT_AUTH_RECONCILE_LIMIT = 20;
+export const OPERATOR_REPORT_AUTH_RECONCILE_LIMIT = 30;
 
 /** Refresh auth-user fields for report rows still missing login days (also persists to the store). */
 export async function reconcileLoginRecordFromAuth(

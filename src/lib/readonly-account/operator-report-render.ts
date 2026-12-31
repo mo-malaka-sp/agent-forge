@@ -106,10 +106,10 @@ export function renderOperatorReportHtml(report: OperatorAdoptionReport): string
         <td>${renderRequesterHtml(row, report.slackWorkspaceHost)}</td>
         <td class="num">${row.loginDateCount}</td>
         <td>${escapeHtml(row.lastLoginDate ?? "—")}</td>
-        <td class="col-date" title="Latest login from auth-user snapshot or ISC events">${escapeHtml(row.lastSeenAt ? row.lastSeenAt.slice(0, 19).replace("T", " ") + " UTC" : "—")}</td>
-        <td class="num" title="Distinct UTC days with AUTH login-like events (ISC search)">${row.eventActiveDays ?? "—"}</td>
-        <td class="num" title="Login-like AUTH events in report period">${row.loginEventCount ?? "—"}</td>
-        <td class="num" title="Login events grouped with 30-minute gap">${row.sessionCount ?? "—"}</td>
+        <td class="col-date" title="Latest login from auth-user snapshot or ISC events">${escapeHtml(row.lastSeenAt && !row.lastSeenAt.startsWith("1970-") ? `${row.lastSeenAt.slice(0, 19).replace("T", " ")} UTC` : "—")}</td>
+        <td class="num" title="Distinct UTC days with AUTH login-like events (ISC search)">${row.eventActiveDays === null ? "—" : row.eventActiveDays}</td>
+        <td class="num" title="Login-like AUTH events in report period">${row.loginEventCount === null ? "—" : row.loginEventCount}</td>
+        <td class="num" title="Login events grouped with 30-minute gap">${row.sessionCount === null ? "—" : row.sessionCount}</td>
         <td title="Customer set their own password (SailPoint snapshot)">${row.passwordSet ? "yes" : "no"}</td>
         <td>${row.onTenant ? "yes" : "no"}</td>
         <td>${taskCell}</td>

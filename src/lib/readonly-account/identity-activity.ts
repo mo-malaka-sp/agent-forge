@@ -1,5 +1,8 @@
 import { sailPointClientForDesk } from "@/lib/readonly-account/asana-desk";
-import { identityIdForSandboxSignIn } from "@/lib/readonly-account/login-snapshot";
+import {
+  identityIdForSandboxSignIn,
+  TESTDRIVE_TESTMAIL_SUFFIX,
+} from "@/lib/readonly-account/login-snapshot";
 
 type IscClient = ReturnType<typeof sailPointClientForDesk>;
 
@@ -91,16 +94,28 @@ export function isLoginLikeAuthEvent(event: AuditEventRow): boolean {
   if (event.status && event.status.toUpperCase() !== "PASSED") {
     return false;
   }
-  const blob = `${event.action ?? ""} ${event.technicalName ?? ""} ${event.name ?? ""}`.toLowerCase();
-  if (blob.includes("logout") || blob.includes("log out")) {
+  const action = (event.action ?? "").toUpperCase();
+  const technicalName = (event.technicalName ?? "").toUpperCase();
+  const name = (event.name ?? "").toLowerCase();
+  if (
+    technicalName.includes("LOGOUT") ||
+    action.includes("LOGOUT") ||
+    name.includes("logout") ||
+    name.includes("log out")
+  ) {
     return false;
   }
+  if (action.startsWith("AUTHENTICATION-1") || technicalName.includes("AUTHENTICATION_REQUEST")) {
+    return true;
+  }
+  if (action === "SESSION-1" || technicalName.includes("SESSION")) {
+    return true;
+  }
   return (
-    blob.includes("login") ||
-    blob.includes("authenticate") ||
-    blob.includes("session") ||
-    blob.includes("authn") ||
-    blob.includes("sp-login")
+    name.includes("login") ||
+    name.includes("authentication") ||
+    name.includes("authn") ||
+    name.includes("sp-login")
   );
 }
 
@@ -200,11 +215,13 @@ export async function searchAuthEventsForSignIn(
       offset: page * ACTIVITY_SEARCH_PAGE_SIZE,
       queryDsl: {
         bool: {
-          must: [
-            { match: { type: "AUTH" } },
+          must: [{ match: { type: "AUTH" } }, { range: { created: bounds } }],
+          should: [
             { match: { "actor.name": actor } },
-            { range: { created: bounds } },
+            { match: { "actor.name": `${actor}${TESTDRIVE_TESTMAIL_SUFFIX}` } },
+            { match: { "target.name": actor } },
           ],
+          minimum_should_match: 1,
         },
       },
     });

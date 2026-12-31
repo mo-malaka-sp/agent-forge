@@ -10,6 +10,21 @@ import {
 } from "@/lib/readonly-account/identity-activity";
 
 describe("identity activity from ISC events", () => {
+  it("counts Request Authentication Passed as a login event", () => {
+    assert.equal(
+      isLoginLikeAuthEvent({
+        created: "2026-12-31T16:03:59.940Z",
+        type: "AUTH",
+        action: "AUTHENTICATION-103",
+        technicalName: "AUTHENTICATION_REQUEST_PASSED",
+        name: "Request Authentication Passed",
+        status: "PASSED",
+        actorName: "calm.tiger9452",
+      }),
+      true,
+    );
+  });
+
   it("filters logout events from login-like AUTH events", () => {
     assert.equal(
       isLoginLikeAuthEvent({
