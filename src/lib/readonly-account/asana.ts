@@ -2173,6 +2173,82 @@ export async function commentAsanaOnce(
   }
 }
 
+/** Asana tasks for the company-level adoption report. Read-only; includes notes for in-memory parsing only. */
+export async function listAdoptionReportTasks(
+  options: AsanaCallOptions = {},
+): Promise<
+  Array<{
+    taskGid: string;
+    cohortDate: string;
+    status: string;
+    notes: string;
+    declineReason?: string | null;
+  }>
+> {
+  const desk = options.desk ?? (await loadAsanaDesk());
+  const gap = deskGap(desk);
+  if (gap) {
+    throw new Error(`The back desk is not set up (${gap}).`);
+  }
+  const token = asanaAccessToken(options.token, desk);
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const projectGid = await resolveProjectGid(token, fetchImpl, options.projectGid, desk);
+  const fields = "gid,created_at,notes,custom_type_status_option.name";
+  const collected: Array<{
+    taskGid: string;
+    cohortDate: string;
+    status: string;
+    notes: string;
+    declineReason?: string | null;
+  }> = [];
+  let offset: string | undefined;
+  for (let page = 0; page < 50; page += 1) {
+    const url = new URL(`${ASANA_API}/projects/${projectGid}/tasks`);
+    url.searchParams.set("opt_fields", fields);
+    url.searchParams.set("limit", "100");
+    if (offset) {
+      url.searchParams.set("offset", offset);
+    }
+    const response = await fetchImpl(url.toString(), {
+      headers: { Authorization: `Bearer ${token}`, Accept: "application/json" },
+    });
+    if (!response.ok) {
+      throw new Error(`Asana did not list project tasks (${response.status}).`);
+    }
+    const body = (await response.json()) as {
+      data?: Array<{
+        gid?: string;
+        created_at?: string;
+        notes?: string;
+        custom_type_status_option?: { name?: string };
+      }>;
+      next_page?: { offset?: string };
+    };
+    for (const task of body.data ?? []) {
+      if (!task.gid) {
+        continue;
+      }
+      const created = task.created_at?.slice(0, 10) ?? "";
+      if (!created) {
+        continue;
+      }
+      const status = task.custom_type_status_option?.name?.trim() ?? "";
+      collected.push({
+        taskGid: task.gid,
+        cohortDate: created,
+        status,
+        notes: task.notes ?? "",
+        declineReason: null,
+      });
+    }
+    offset = body.next_page?.offset;
+    if (!offset) {
+      break;
+    }
+  }
+  return collected;
+}
+
 function defaultJobPath(): string {
   return path.join(resolveAgentForgeDataDir(), "readonly-account-asana.json");
 }
