@@ -9,6 +9,7 @@ import { LOGIN_SNAPSHOT_PREFIX, type LoginRecord } from "@/lib/readonly-account/
 import {
   buildOperatorAdoptionReport,
   type OperatorAdoptionReport,
+  type TenantAccountMeta,
 } from "@/lib/readonly-account/operator-adoption-report";
 import { findAsanaDriveAccounts } from "@/lib/readonly-account/tenant";
 
@@ -30,26 +31,57 @@ export async function loadExpiryRecords(store: SafPocStore): Promise<ExpiryRecor
 }
 
 type TenantScanResult = {
-  byTask: Map<string, Array<{ accountId: string }>>;
+  byTask: Map<string, Array<{ accountId: string; createdAt: string | null }>>;
+  byAccountId: Map<string, TenantAccountMeta>;
   accountCount: number;
+  linkedTaskCount: number;
   error?: string;
 };
 
+function registerTenantAccount(
+  byAccountId: Map<string, TenantAccountMeta>,
+  accountId: string,
+  email: string,
+  meta: TenantAccountMeta,
+): void {
+  const register = (key: string) => {
+    const normalized = key.trim().toLowerCase();
+    if (!normalized) {
+      return;
+    }
+    if (!byAccountId.has(normalized)) {
+      byAccountId.set(normalized, meta);
+    }
+  };
+  register(accountId);
+  register(email);
+}
+
 async function tenantAccountsByTask(): Promise<TenantScanResult> {
-  const byTask = new Map<string, Array<{ accountId: string }>>();
+  const byTask = new Map<string, Array<{ accountId: string; createdAt: string | null }>>();
+  const byAccountId = new Map<string, TenantAccountMeta>();
   try {
     const client = sailPointClientForDesk();
     const accounts = await findAsanaDriveAccounts(client);
+    let linkedTaskCount = 0;
     for (const entry of accounts) {
-      const list = byTask.get(entry.taskGid) ?? [];
-      list.push({ accountId: entry.user.id });
-      byTask.set(entry.taskGid, list);
+      const meta: TenantAccountMeta = {
+        taskGid: entry.taskGid,
+        createdAt: entry.accountCreatedAt,
+      };
+      registerTenantAccount(byAccountId, entry.user.id, entry.user.email, meta);
+      if (entry.taskGid) {
+        const list = byTask.get(entry.taskGid) ?? [];
+        list.push({ accountId: entry.user.id, createdAt: entry.accountCreatedAt });
+        byTask.set(entry.taskGid, list);
+        linkedTaskCount += 1;
+      }
     }
-    return { byTask, accountCount: accounts.length };
+    return { byTask, byAccountId, accountCount: accounts.length, linkedTaskCount };
   } catch (error) {
     const message = error instanceof Error ? error.message : "tenant scan failed";
     console.warn(JSON.stringify({ kind: "operator-report-tenant-scan", error: message }));
-    return { byTask, accountCount: 0, error: message };
+    return { byTask, byAccountId, accountCount: 0, linkedTaskCount: 0, error: message };
   }
 }
 
@@ -135,6 +167,11 @@ export async function buildOperatorReportFromSources(
     now,
     asanaLinks,
     slackDisplayNames,
-    tenantScan: { accountCount: tenantScan.accountCount, error: tenantScan.error },
+    tenantByAccountId: tenantScan.byAccountId,
+    tenantScan: {
+      accountCount: tenantScan.accountCount,
+      linkedTaskCount: tenantScan.linkedTaskCount,
+      error: tenantScan.error,
+    },
   });
 }

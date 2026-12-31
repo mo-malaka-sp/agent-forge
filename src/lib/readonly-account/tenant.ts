@@ -1002,7 +1002,27 @@ export function asanaAccountLocation(taskGid: string): string {
 
 // The task id from an account location, or "" when the location has no task id.
 export function asanaTaskGidFromLocation(location: string): string {
-  return location.match(/^SAF Test Drive (\d{5,20})$/)?.[1] ?? "";
+  const trimmed = location.trim();
+  const exact = trimmed.match(/^SAF Test Drive (\d{5,20})$/);
+  if (exact?.[1]) {
+    return exact[1];
+  }
+  return trimmed.match(/SAF Test Drive\s+(\d{5,20})/)?.[1] ?? "";
+}
+
+function accountCreatedDate(raw: unknown): string | null {
+  const value = text(raw).trim();
+  if (!value) {
+    return null;
+  }
+  if (/^\d{4}-\d{2}-\d{2}/.test(value)) {
+    return value.slice(0, 10);
+  }
+  const epoch = Date.parse(value);
+  if (Number.isFinite(epoch)) {
+    return new Date(epoch).toISOString().slice(0, 10);
+  }
+  return null;
 }
 
 function identityUsesEmail(identity: JsonRecord, email: string): boolean {
@@ -1118,21 +1138,28 @@ export async function createRequestedAccount(
 }
 
 export async function findAsanaDriveAccounts(client: Client): Promise<
-  Array<{ taskGid: string; user: TestUser; refs: TenantRefs }>
+  Array<{ taskGid: string; user: TestUser; refs: TenantRefs; accountCreatedAt: string | null }>
 > {
   const refs = await resolveRefs(client);
   const accounts = await list(client, filtered("/accounts/v1", `sourceId eq ${quoted(refs.sourceId)}`));
-  const found: Array<{ taskGid: string; user: TestUser; refs: TenantRefs }> = [];
+  const found: Array<{
+    taskGid: string;
+    user: TestUser;
+    refs: TenantRefs;
+    accountCreatedAt: string | null;
+  }> = [];
   for (const account of accounts) {
     const attributes = record(account.attributes);
     const taskGid = asanaTaskGidFromLocation(text(attributes.location));
     const id = text(account.nativeIdentity) || text(attributes["e-mail"]) || text(attributes.id);
-    if (!taskGid || !id) {
+    if (!id) {
       continue;
     }
+    const createdAt = accountCreatedDate(account.created) ?? accountCreatedDate(account.createdAt);
     found.push({
-      taskGid,
+      taskGid: taskGid || "",
       refs,
+      accountCreatedAt: createdAt,
       user: {
         id,
         name: `${text(attributes.givenName)} ${text(attributes.familyName)}`.trim() || id,

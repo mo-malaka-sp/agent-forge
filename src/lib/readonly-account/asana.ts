@@ -433,6 +433,9 @@ export async function finishPendingAsanaAccounts(
   const client = options.client ?? sailPointClientForDesk();
   const discovered = await discoverAccounts(client, options.discoveryIntervalMs ?? DISCOVERY_INTERVAL_MS);
   for (const account of discovered) {
+    if (!account.taskGid) {
+      continue;
+    }
     if ((await store.load()).some((job) => job.asanaTaskGid === account.taskGid)) {
       continue;
     }

@@ -10,6 +10,11 @@ import type { AdoptionReportTask } from "@/lib/readonly-account/adoption-report"
 import { EXPIRY_PREFIX, type ExpiryAccount, type ExpiryRecord } from "@/lib/readonly-account/expiry";
 import type { LoginRecord } from "@/lib/readonly-account/login-snapshot";
 
+export type TenantAccountMeta = {
+  taskGid: string;
+  createdAt: string | null;
+};
+
 export type OperatorAccountRow = {
   taskGid: string;
   cohortDate: string;
@@ -25,6 +30,7 @@ export type OperatorAccountRow = {
   extensionCount: number;
   expiresAt: string | null;
   endedAt: string | null;
+  accountCreatedAt: string | null;
   onTenant: boolean;
   requester: string;
   test: boolean;
@@ -51,6 +57,7 @@ export type OperatorAdoptionReport = {
   reconciliation: {
     tenantAccountsInPeriod: number;
     tenantAccountCount: number;
+    tenantLinkedToTaskCount: number;
     tenantScanError?: string;
     withoutExpiryRecord: number;
     implementedWithoutSnapshot: number;
@@ -127,11 +134,33 @@ function requesterLabel(
   return slackNames.get(slackUserId) ?? slackUserId;
 }
 
+function accountCreatedAtFor(
+  sandboxAccount: string,
+  task: AdoptionReportTask,
+  expiry: ExpiryRecord | undefined,
+  tenantByAccountId: Map<string, TenantAccountMeta>,
+  implemented: boolean,
+): string | null {
+  if (sandboxAccount !== "(unknown account)") {
+    const fromTenant = tenantByAccountId.get(sandboxAccount.trim().toLowerCase())?.createdAt;
+    if (fromTenant) {
+      return fromTenant;
+    }
+  }
+  if (expiry?.createdAt) {
+    return expiry.createdAt.slice(0, 10);
+  }
+  if (implemented) {
+    return task.cohortDate;
+  }
+  return null;
+}
+
 export function buildOperatorAdoptionReport(
   tasks: AdoptionReportTask[],
   expiryRecords: ExpiryRecord[],
   logins: LoginRecord[],
-  tenantByTask: Map<string, Array<{ accountId: string; identityId?: string }>>,
+  tenantByTask: Map<string, Array<{ accountId: string; createdAt?: string | null; identityId?: string }>>,
   options: {
     from: string;
     to: string;
@@ -141,7 +170,8 @@ export function buildOperatorAdoptionReport(
     now?: Date;
     asanaLinks?: OperatorAsanaLinks | null;
     slackDisplayNames?: Map<string, string>;
-    tenantScan?: { accountCount: number; error?: string };
+    tenantByAccountId?: Map<string, TenantAccountMeta>;
+    tenantScan?: { accountCount: number; linkedTaskCount: number; error?: string };
   },
 ): OperatorAdoptionReport {
   const done = options.doneStatus.trim().toLowerCase();
@@ -149,6 +179,7 @@ export function buildOperatorAdoptionReport(
   const cohortTasks = tasks.filter((task) => dateInRange(task.cohortDate, options.from, options.to));
   const expiryByTask = new Map(expiryRecords.map((record) => [record.taskGid, record]));
   const slackNames = options.slackDisplayNames ?? new Map<string, string>();
+  const tenantByAccountId = options.tenantByAccountId ?? new Map<string, TenantAccountMeta>();
   const rows = new Map<string, OperatorAccountRow>();
 
   const upsert = (
@@ -164,11 +195,12 @@ export function buildOperatorAdoptionReport(
     const implemented = task.status.trim().toLowerCase() === done;
     const requestType = requestTypeFromNotes(task.notes) ?? "unknown";
     const company = customerNameFromNotes(task.notes) || "—";
+    const sandboxKey = sandboxAccount.toLowerCase();
     const taskTenant = tenantByTask.get(task.taskGid) ?? [];
     const onTenant =
-      taskTenant.length > 0 &&
-      (sandboxAccount === "(unknown account)" ||
-        taskTenant.some((entry) => entry.accountId.toLowerCase() === sandboxAccount.toLowerCase()));
+      Boolean(tenantByAccountId.get(sandboxKey)) ||
+      taskTenant.some((entry) => entry.accountId.toLowerCase() === sandboxKey) ||
+      (sandboxAccount === "(unknown account)" && taskTenant.length > 0);
     const passwordSet = Boolean(login?.passwordSetAt);
     const loginDates = login?.loginDates ?? [];
     const activated = loginDates.length > 0;
@@ -194,6 +226,7 @@ export function buildOperatorAdoptionReport(
       extensionCount: login?.extensionCount ?? expiry?.extensionCount ?? 0,
       expiresAt: expiryAccount?.expiresAt ?? null,
       endedAt: login?.endedAt ?? null,
+      accountCreatedAt: accountCreatedAtFor(sandboxAccount, task, expiry, tenantByAccountId, implemented),
       onTenant,
       requester: requesterLabel(task, expiry, slackNames),
       test,
@@ -276,6 +309,7 @@ export function buildOperatorAdoptionReport(
         cohortTasks.some((task) => task.taskGid === taskGid),
       ).length,
       tenantAccountCount: options.tenantScan?.accountCount ?? [...tenantByTask.values()].reduce((sum, list) => sum + list.length, 0),
+      tenantLinkedToTaskCount: options.tenantScan?.linkedTaskCount ?? 0,
       tenantScanError: options.tenantScan?.error,
       withoutExpiryRecord,
       implementedWithoutSnapshot,

@@ -301,6 +301,31 @@ describe("operator adoption report", () => {
     assert.equal(fromTenant.accounts[0]!.sandboxAccount, "jolly.tiger1234");
     assert.equal(fromTenant.accounts[0]!.onTenant, true);
   });
+
+  it("marks on-tenant by sandbox id when the task id is not on the account location", () => {
+    const tasks = [
+      {
+        taskGid: "9990000000001",
+        cohortDate: "2026-12-13",
+        status: "Implemented",
+        notes: "Request For: customer\nSANDBOX_ACCOUNT: alpha.beta9999\n",
+      },
+    ];
+    const tenantByTask = new Map<string, Array<{ accountId: string }>>();
+    const tenantByAccountId = new Map([
+      ["alpha.beta9999", { taskGid: "", createdAt: "2026-12-13" }],
+    ]);
+    const report = buildOperatorAdoptionReport(tasks, [], [], tenantByTask, {
+      from: "2026-12-01",
+      to: "2026-12-31",
+      reportDate: "2026-12-31",
+      doneStatus: "Implemented",
+      excludedTaskGids: [],
+      tenantByAccountId,
+    });
+    assert.equal(report.accounts[0]!.onTenant, true);
+    assert.equal(report.accounts[0]!.accountCreatedAt, "2026-12-13");
+  });
 });
 
 describe("report output leak check", () => {

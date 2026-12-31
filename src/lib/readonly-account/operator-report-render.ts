@@ -33,6 +33,7 @@ export function renderOperatorReportCsv(report: OperatorAdoptionReport): string 
     "password_set",
     "test",
     "flags",
+    "account_created",
     "on_tenant",
     "requester",
     "asana_task_url",
@@ -54,6 +55,7 @@ export function renderOperatorReportCsv(report: OperatorAdoptionReport): string 
       row.passwordSet,
       row.test,
       csvCell(row.flags.join("|")),
+      row.accountCreatedAt ?? "",
       row.onTenant,
       csvCell(row.requester),
       links ? asanaTaskFocusUrl(links.workspaceGid, links.projectGid, row.taskGid) : row.taskGid,
@@ -71,7 +73,7 @@ export function renderOperatorReportHtml(report: OperatorAdoptionReport): string
       const badge = row.test ? '<span class="badge test">Test</span>' : "";
       const flags = row.flags.map((flag) => `<span class="badge">${escapeHtml(flag)}</span>`).join(" ");
       const taskCell = links
-        ? `<a href="${escapeHtml(asanaTaskFocusUrl(links.workspaceGid, links.projectGid, row.taskGid))}" rel="noopener noreferrer">Open task</a>`
+        ? `<a href="${escapeHtml(asanaTaskFocusUrl(links.workspaceGid, links.projectGid, row.taskGid))}" target="_blank" rel="noopener noreferrer">Open task</a>`
         : `<span class="mono">${escapeHtml(row.taskGid)}</span>`;
       return `<tr>
         <td>${escapeHtml(row.sandboxAccount)}${badge}</td>
@@ -79,9 +81,10 @@ export function renderOperatorReportHtml(report: OperatorAdoptionReport): string
         <td>${escapeHtml(row.requestType)}</td>
         <td>${escapeHtml(row.asanaStatus)}</td>
         <td>${escapeHtml(row.requester)}</td>
+        <td>${escapeHtml(row.accountCreatedAt ?? "—")}</td>
         <td class="num">${row.loginDateCount}</td>
         <td>${escapeHtml(row.lastLoginDate ?? "—")}</td>
-        <td>${row.passwordSet ? "yes" : "no"}</td>
+        <td title="Customer set their own password (SailPoint snapshot)">${row.passwordSet ? "yes" : "no"}</td>
         <td>${row.onTenant ? "yes" : "no"}</td>
         <td>${taskCell}</td>
         <td>${flags}</td>
@@ -138,12 +141,13 @@ export function renderOperatorReportHtml(report: OperatorAdoptionReport): string
       <div class="tile"><div class="label">Tenant only</div><div class="value">${t.onTenantOnly}</div></div>
       <div class="tile"><div class="label">Test flagged</div><div class="value">${t.testAccounts}</div></div>
     </div>
-    <p class="note">Reconciliation: ${r.implementedWithoutSnapshot} implemented row(s) without snapshot · ${r.withoutExpiryRecord} implemented on tenant without AgentForge expiry record · ${r.tenantAccountsInPeriod} task(s) with tenant accounts in period (${r.tenantAccountCount} account(s) on Test Drive source${r.tenantScanError ? ` · tenant scan failed: ${escapeHtml(r.tenantScanError)}` : ""}).</p>
+    <p class="note"><strong>Columns:</strong> Type = Request For in Asana (internal, customer, partner); <em>unknown</em> = line missing or not recognized. Password = <em>yes</em> when the login snapshot saw the customer change off the initial one-time password. Created = tenant account date when known, else AgentForge expiry time, else Asana request date.</p>
+    <p class="note">Reconciliation: ${r.implementedWithoutSnapshot} implemented row(s) without snapshot · ${r.withoutExpiryRecord} implemented on tenant without AgentForge expiry record · ${r.tenantAccountsInPeriod} task(s) with tenant accounts in period · ${r.tenantAccountCount} Test Drive account(s) on tenant (${r.tenantLinkedToTaskCount} linked to a task via location${r.tenantScanError ? ` · tenant scan failed: ${escapeHtml(r.tenantScanError)}` : ""}).</p>
     <div class="scroll">
       <table>
         <thead><tr>
-          <th>Sandbox account</th><th>Company</th><th>Type</th><th>Asana status</th><th>Requester</th>
-          <th class="num">Login days</th><th>Last login</th><th>Password</th><th>On tenant</th><th>Task</th><th>Flags</th>
+          <th>Sandbox account</th><th>Company</th><th title="Request For: internal, customer, partner">Type</th><th>Asana status</th><th>Requester</th><th>Created</th>
+          <th class="num">Login days</th><th>Last login</th><th title="Set own password (snapshot)">Password</th><th>On tenant</th><th>Task</th><th>Flags</th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>
