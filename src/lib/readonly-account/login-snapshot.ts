@@ -337,22 +337,16 @@ export async function snapshotOneAccount(
   const key = loginRecordKey(candidate.taskGid, username);
   const existing = await store.get<LoginRecord>(key);
   try {
+    const resolved = await identityIdForSandboxSignIn(client, username);
     let identityId =
-      candidate.account.identityId?.trim() || existing?.identityId?.trim() || "";
-    if (!identityId) {
-      identityId = (await identityIdForSandboxSignIn(client, username)) ?? "";
-    }
+      resolved ||
+      candidate.account.identityId?.trim() ||
+      existing?.identityId?.trim() ||
+      "";
     if (!identityId) {
       return "failed";
     }
-    let authUser = await readAuthUser(client, identityId);
-    if (!authUser) {
-      const resolved = await identityIdForSandboxSignIn(client, username);
-      if (resolved && resolved !== identityId) {
-        identityId = resolved;
-        authUser = await readAuthUser(client, identityId);
-      }
-    }
+    const authUser = await readAuthUser(client, identityId);
     if (!authUser) {
       const ended: LoginRecord = {
         taskGid: candidate.taskGid,
@@ -502,6 +496,46 @@ export async function closeLoginRecordsAfterDeprovision(
     endReason: input.endReason,
     lastCheckedAt: now.toISOString(),
   });
+}
+
+export const OPERATOR_REPORT_AUTH_RECONCILE_LIMIT = 20;
+
+/** Refresh auth-user fields for report rows still missing login days (also persists to the store). */
+export async function reconcileLoginRecordFromAuth(
+  store: SafPocStore,
+  input: { taskGid: string; username: string; extensionCount: number },
+  options: { client?: IscClient; now?: Date; tenant?: string } = {},
+): Promise<LoginRecord | null> {
+  const username = input.username.trim().toLowerCase();
+  if (!username || username === "(unknown account)") {
+    return null;
+  }
+  const now = options.now ?? new Date();
+  const client = options.client ?? sailPointClientForDesk();
+  const tenant = options.tenant ?? loadSafPocConfig().tenant ?? "";
+  const key = loginRecordKey(input.taskGid, username);
+  const existing = await store.get<LoginRecord>(key);
+  const resolved = await identityIdForSandboxSignIn(client, username);
+  const identityId =
+    resolved || existing?.identityId?.trim() || "";
+  if (!identityId) {
+    return existing ?? null;
+  }
+  const authUser = await readAuthUser(client, identityId);
+  if (!authUser) {
+    return existing ?? null;
+  }
+  const record = mergeLoginRecord(existing, {
+    taskGid: input.taskGid,
+    username,
+    identityId,
+    tenant,
+    extensionCount: input.extensionCount,
+    authUser,
+    now,
+  });
+  await store.put(key, record);
+  return record;
 }
 
 export function endReasonFromAnswerSource(

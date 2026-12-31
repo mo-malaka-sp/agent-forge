@@ -88,17 +88,26 @@ function loginFor(
   sandboxAccount: string,
 ): LoginRecord | undefined {
   const user = loginUsernameKey(sandboxAccount);
-  const exact = logins.find(
-    (record) => record.taskGid === taskGid && loginUsernameKey(record.username) === user,
-  );
-  if (exact) {
-    return exact;
-  }
   const matches = logins.filter((record) => loginUsernameKey(record.username) === user);
   if (matches.length === 0) {
     return undefined;
   }
-  return matches.sort((left, right) => right.lastCheckedAt.localeCompare(left.lastCheckedAt))[0];
+  return matches.sort((left, right) => {
+    const byLoginDays = right.loginDates.length - left.loginDates.length;
+    if (byLoginDays !== 0) {
+      return byLoginDays;
+    }
+    const bySeen = (right.lastSeenAt ?? "").localeCompare(left.lastSeenAt ?? "");
+    if (bySeen !== 0) {
+      return bySeen;
+    }
+    const leftExact = left.taskGid === taskGid ? 1 : 0;
+    const rightExact = right.taskGid === taskGid ? 1 : 0;
+    if (rightExact !== leftExact) {
+      return rightExact - leftExact;
+    }
+    return right.lastCheckedAt.localeCompare(left.lastCheckedAt);
+  })[0];
 }
 
 function flagsFor(input: {

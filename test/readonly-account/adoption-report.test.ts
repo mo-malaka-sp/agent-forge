@@ -400,6 +400,52 @@ describe("operator adoption report", () => {
     assert.equal(hidden.reconciliation.excludedSandboxRows, 1);
   });
 
+  it("prefers a cross-task login record with more login days", () => {
+    const tasks = [
+      {
+        taskGid: "1111111111111",
+        cohortDate: "2026-12-30",
+        status: "Implemented",
+        notes: "SANDBOX_ACCOUNT: daring.badger2964\n",
+      },
+    ];
+    const logins = [
+      {
+        taskGid: "1111111111111",
+        username: "daring.badger2964",
+        identityId: "id-empty",
+        tenant: "t",
+        passwordSetAt: "2026-12-31",
+        loginDates: [],
+        lastSeenAt: null,
+        lastCheckedAt: "2026-12-31T12:00:00.000Z",
+        extensionCount: 0,
+        endedAt: null,
+        endReason: null,
+      },
+      {
+        taskGid: "2222222222222",
+        username: "daring.badger2964",
+        identityId: "id-1",
+        tenant: "t",
+        passwordSetAt: "2026-12-30",
+        loginDates: ["2026-12-30", "2026-12-31"],
+        lastSeenAt: "2026-12-31T20:00:00.000Z",
+        lastCheckedAt: "2026-12-31T08:00:00.000Z",
+        extensionCount: 0,
+        endedAt: null,
+        endReason: null,
+      },
+    ];
+    const report = buildOperatorAdoptionReport(tasks, [], logins, new Map(), {
+      from: "2026-12-01",
+      to: "2026-12-31",
+      reportDate: "2026-12-31",
+      doneStatus: "Implemented",
+    });
+    assert.equal(report.accounts[0]!.loginDateCount, 2);
+  });
+
   it("matches login snapshot by sandbox username across tasks", () => {
     const tasks = [
       {

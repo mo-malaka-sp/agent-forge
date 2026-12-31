@@ -9,7 +9,13 @@ import {
 } from "@/lib/readonly-account/asana";
 import { slackDisplayName, slackWorkspaceHost } from "@/lib/readonly-account/slack-dm";
 import { EXPIRY_PREFIX, type ExpiryRecord } from "@/lib/readonly-account/expiry";
-import { LOGIN_SNAPSHOT_PREFIX, type LoginRecord } from "@/lib/readonly-account/login-snapshot";
+import {
+  LOGIN_SNAPSHOT_PREFIX,
+  OPERATOR_REPORT_AUTH_RECONCILE_LIMIT,
+  reconcileLoginRecordFromAuth,
+  type LoginRecord,
+} from "@/lib/readonly-account/login-snapshot";
+import { normalizeSandboxAccount } from "@/lib/readonly-account/report-exclusions";
 import {
   buildOperatorAdoptionReport,
   type OperatorAdoptionReport,
@@ -17,10 +23,7 @@ import {
 } from "@/lib/readonly-account/operator-adoption-report";
 import { findAsanaDriveAccounts } from "@/lib/readonly-account/tenant";
 
-import {
-  loadReportSandboxExclusions,
-  normalizeSandboxAccount,
-} from "@/lib/readonly-account/report-exclusions";
+import { loadReportSandboxExclusions } from "@/lib/readonly-account/report-exclusions";
 
 export async function loadLoginRecords(store: SafPocStore): Promise<LoginRecord[]> {
   const docs = await store.list<LoginRecord>(LOGIN_SNAPSHOT_PREFIX);
@@ -91,6 +94,83 @@ async function tenantAccountsByTask(): Promise<TenantScanResult> {
   }
 }
 
+function loginUsernameKey(sandboxAccount: string): string {
+  return normalizeSandboxAccount(sandboxAccount) || sandboxAccount.trim().toLowerCase();
+}
+
+function bestLoginForUsername(logins: LoginRecord[], sandboxAccount: string): LoginRecord | undefined {
+  const user = loginUsernameKey(sandboxAccount);
+  const matches = logins.filter((record) => loginUsernameKey(record.username) === user);
+  if (matches.length === 0) {
+    return undefined;
+  }
+  return matches.sort((left, right) => right.loginDates.length - left.loginDates.length)[0];
+}
+
+async function reconcileLoginsForOperatorReport(
+  store: SafPocStore,
+  input: {
+    tasks: Awaited<ReturnType<typeof listAdoptionReportTasks>>;
+    expiryRecords: ExpiryRecord[];
+    logins: LoginRecord[];
+    from: string;
+    to: string;
+    doneStatus: string;
+  },
+): Promise<LoginRecord[]> {
+  const done = input.doneStatus.trim().toLowerCase();
+  const expiryByTask = new Map(input.expiryRecords.map((record) => [record.taskGid, record]));
+  const candidates: Array<{ taskGid: string; username: string; extensionCount: number; score: number }> = [];
+
+  for (const task of input.tasks) {
+    if (task.cohortDate < input.from || task.cohortDate > input.to) {
+      continue;
+    }
+    if (task.status.trim().toLowerCase() !== done) {
+      continue;
+    }
+    const expiry = expiryByTask.get(task.taskGid);
+    const accounts = expiry?.accounts ?? [];
+    for (const account of accounts) {
+      const username = (account.signInName || account.account).trim();
+      if (!username) {
+        continue;
+      }
+      const login = bestLoginForUsername(input.logins, username);
+      if (login && login.loginDates.length > 0) {
+        continue;
+      }
+      const score = login?.passwordSetAt ? 2 : login ? 1 : 0;
+      candidates.push({
+        taskGid: task.taskGid,
+        username: username.toLowerCase(),
+        extensionCount: expiry?.extensionCount ?? 0,
+        score,
+      });
+    }
+  }
+
+  candidates.sort((left, right) => right.score - left.score);
+  const todo = candidates.slice(0, OPERATOR_REPORT_AUTH_RECONCILE_LIMIT);
+  if (todo.length === 0) {
+    return input.logins;
+  }
+
+  const client = sailPointClientForDesk();
+  for (const item of todo) {
+    await reconcileLoginRecordFromAuth(store, item, { client }).catch((error) => {
+      console.warn(
+        JSON.stringify({
+          kind: "operator-report-login-reconcile",
+          username: item.username,
+          error: error instanceof Error ? error.message : "unknown_error",
+        }),
+      );
+    });
+  }
+  return loadLoginRecords(store);
+}
+
 async function slackDisplayNamesForTasks(
   tasks: Awaited<ReturnType<typeof listAdoptionReportTasks>>,
   expiryRecords: ExpiryRecord[],
@@ -150,14 +230,22 @@ export async function buildOperatorReportFromSources(
   },
 ): Promise<OperatorAdoptionReport> {
   const desk = await loadAsanaDesk();
-  const [tasks, logins, expiryRecords, tenantScan, asanaLinks, exclusions] = await Promise.all([
+  const [tasks, expiryRecords, tenantScan, asanaLinks, exclusions] = await Promise.all([
     listAdoptionReportTasks({ desk }),
-    loadLoginRecords(store),
     loadExpiryRecords(store),
     tenantAccountsByTask(),
     asanaReportLinkContext({ desk }),
     loadReportSandboxExclusions(store),
   ]);
+  let logins = await loadLoginRecords(store);
+  logins = await reconcileLoginsForOperatorReport(store, {
+    tasks,
+    expiryRecords,
+    logins,
+    from: input.from,
+    to: input.to,
+    doneStatus: desk.doneStatus,
+  });
   const excludedSandboxes = new Set(exclusions.sandboxes);
   const slackDisplayNames = await slackDisplayNamesForTasks(tasks, expiryRecords);
   const now = input.now ?? new Date();
