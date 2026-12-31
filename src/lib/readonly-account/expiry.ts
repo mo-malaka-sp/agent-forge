@@ -422,6 +422,13 @@ export type ExpiryDecisionResult = { ok: boolean; message: string; pending?: boo
 // "pending" means SailPoint accepted the delete and a later tick should re-check existence.
 export type DeprovisionOutcome = "removed" | "not-found" | "pending";
 
+export type DeprovisionCallOptions = {
+  checkOnly?: boolean;
+  taskGid?: string;
+  extensionCount?: number;
+  endReason?: "requester" | "admin" | "system" | "unknown";
+};
+
 function quotedList(names: string[]): string {
   return names.map((name) => `\`${name}\``).join(", ");
 }
@@ -502,7 +509,7 @@ export async function decideTestDriveExpiry(
   options: {
     now?: Date;
     // Removes the account and identity from the tenant, or checks existence when checkOnly is true.
-    deprovision: (entry: ExpiryAccount, opts?: { checkOnly?: boolean }) => Promise<DeprovisionOutcome | void>;
+    deprovision: (entry: ExpiryAccount, opts?: DeprovisionCallOptions) => Promise<DeprovisionOutcome | void>;
     // What the task says about the request. Only used for the removal message.
     context?: ExpiryTaskContext | null;
   },
@@ -575,7 +582,19 @@ export async function decideTestDriveExpiry(
     }
     try {
       const checkOnly = alreadyRemoving.has(entry.account);
-      const outcome = await options.deprovision(entry, { checkOnly });
+      const outcome = await options.deprovision(entry, {
+        checkOnly,
+        taskGid: input.taskGid,
+        extensionCount: record.extensionCount ?? 0,
+        endReason:
+          input.source === "admin"
+            ? "admin"
+            : input.source === "system"
+              ? "system"
+              : input.source === "requester"
+                ? "requester"
+                : "unknown",
+      });
       if (outcome === "pending") {
         pending.push(entry.account);
         alreadyRemoving.add(entry.account);
@@ -711,7 +730,7 @@ export async function finishTestDriveAnswers(
   store: SafPocStore,
   options: {
     now?: Date;
-    deprovision: (entry: ExpiryAccount, opts?: { checkOnly?: boolean }) => Promise<DeprovisionOutcome | void>;
+    deprovision: (entry: ExpiryAccount, opts?: DeprovisionCallOptions) => Promise<DeprovisionOutcome | void>;
     loadTaskContext?: (taskGid: string) => Promise<ExpiryTaskContext | null>;
     reply: AnswerReply;
     // Direct-messages the requester when the system automatically deprovisions an unanswered account.

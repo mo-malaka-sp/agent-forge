@@ -102,6 +102,12 @@ export function ReadonlyAccountPanel() {
   const [resendTaskGid, setResendTaskGid] = useState("");
   const [resendBusy, setResendBusy] = useState(false);
   const [resendResult, setResendResult] = useState<string | null>(null);
+  const [reportFrom, setReportFrom] = useState(() => {
+    const now = new Date();
+    return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-01`;
+  });
+  const [reportTo, setReportTo] = useState(() => new Date().toISOString().slice(0, 10));
+  const [reportPreview, setReportPreview] = useState("");
 
   async function resendDm() {
     setResendBusy(true);
@@ -534,6 +540,56 @@ export function ReadonlyAccountPanel() {
             </button>
           </div>
           {resendResult ? <p className="text-xs text-zinc-700 dark:text-zinc-300">{resendResult}</p> : null}
+        </div>
+        <div className="space-y-2 rounded-md border border-zinc-200 p-3 dark:border-zinc-800">
+          <p className="text-xs font-medium text-zinc-800 dark:text-zinc-200">Adoption report (company-level)</p>
+          <p className="text-xs text-zinc-600 dark:text-zinc-400">
+            On-demand summary for leadership. Opens a signed-in HTML report; optional comma-separated test task IDs
+            are labelled as preview only.
+          </p>
+          <div className="flex flex-wrap gap-2 text-xs">
+            <label className="space-y-1">
+              <span className="text-zinc-500">From</span>
+              <input
+                type="date"
+                value={reportFrom}
+                onChange={(event) => setReportFrom(event.target.value)}
+                className="block rounded-md border border-zinc-300 bg-transparent px-2 py-1 dark:border-zinc-700"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="text-zinc-500">To</span>
+              <input
+                type="date"
+                value={reportTo}
+                onChange={(event) => setReportTo(event.target.value)}
+                className="block rounded-md border border-zinc-300 bg-transparent px-2 py-1 dark:border-zinc-700"
+              />
+            </label>
+            <label className="min-w-[12rem] flex-1 space-y-1">
+              <span className="text-zinc-500">Preview task IDs (optional)</span>
+              <input
+                value={reportPreview}
+                onChange={(event) => setReportPreview(event.target.value)}
+                placeholder="1234567890, 1234567891"
+                className="block w-full rounded-md border border-zinc-300 bg-transparent px-2 py-1 dark:border-zinc-700"
+              />
+            </label>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <a
+              href={`/api/readonly-account/report?from=${encodeURIComponent(reportFrom)}&to=${encodeURIComponent(reportTo)}&format=html${reportPreview.trim() ? `&preview=${encodeURIComponent(reportPreview.trim())}` : ""}`}
+              className="rounded-md border border-zinc-300 px-3 py-1 text-xs font-medium dark:border-zinc-700"
+            >
+              Run now (HTML)
+            </a>
+            <a
+              href={`/api/readonly-account/report?from=${encodeURIComponent(reportFrom)}&to=${encodeURIComponent(reportTo)}&format=csv${reportPreview.trim() ? `&preview=${encodeURIComponent(reportPreview.trim())}` : ""}`}
+              className="rounded-md border border-zinc-300 px-3 py-1 text-xs font-medium dark:border-zinc-700"
+            >
+              Download CSV
+            </a>
+          </div>
         </div>
       </section>
     </div>

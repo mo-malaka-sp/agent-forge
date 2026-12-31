@@ -23,6 +23,12 @@ export interface SafPocStore {
   put<T>(key: string, value: T): Promise<void>;
   // Writes only when the key does not exist yet. Returns false when it already exists.
   create<T>(key: string, value: T): Promise<boolean>;
+  // Writes when the key is new or value.lastCheckedAt still matches expectLastCheckedAt.
+  putIfLastCheckedAt<T extends { lastCheckedAt: string }>(
+    key: string,
+    value: T,
+    expectLastCheckedAt: string | null,
+  ): Promise<"written" | "conflict">;
   delete(key: string): Promise<void>;
   list<T>(prefix: string): Promise<Array<StoredDocument<T>>>;
 }
@@ -82,6 +88,32 @@ export function createDynamoStore(
       } catch (error) {
         if (error instanceof Error && error.name === "ConditionalCheckFailedException") {
           return false;
+        }
+        throw error;
+      }
+    },
+    async putIfLastCheckedAt<T extends { lastCheckedAt: string }>(
+      key: string,
+      value: T,
+      expectLastCheckedAt: string | null,
+    ) {
+      try {
+        await client.send(
+          new PutCommand({
+            TableName: tableName,
+            Item: { pk: PARTITION, sk: key, value, updatedAt: new Date().toISOString() },
+            ConditionExpression:
+              expectLastCheckedAt === null
+                ? "attribute_not_exists(sk)"
+                : "attribute_not_exists(sk) OR value.lastCheckedAt = :expected",
+            ExpressionAttributeValues:
+              expectLastCheckedAt === null ? undefined : { ":expected": expectLastCheckedAt },
+          }),
+        );
+        return "written";
+      } catch (error) {
+        if (error instanceof Error && error.name === "ConditionalCheckFailedException") {
+          return "conflict";
         }
         throw error;
       }
@@ -152,6 +184,24 @@ export function createFileStore(filePath: string): SafPocStore {
         state[key] = { key, value, updatedAt: new Date().toISOString() };
         write(state);
         return true;
+      }),
+    putIfLastCheckedAt: <T extends { lastCheckedAt: string }>(
+      key: string,
+      value: T,
+      expectLastCheckedAt: string | null,
+    ) =>
+      enqueue(async () => {
+        const state = read();
+        const existing = state[key]?.value as { lastCheckedAt?: string } | undefined;
+        if (existing && expectLastCheckedAt !== null && existing.lastCheckedAt !== expectLastCheckedAt) {
+          return "conflict";
+        }
+        if (existing && expectLastCheckedAt === null) {
+          return "conflict";
+        }
+        state[key] = { key, value, updatedAt: new Date().toISOString() };
+        write(state);
+        return "written";
       }),
     delete: (key: string) =>
       enqueue(async () => {

@@ -1,0 +1,386 @@
+import type { SafPocStore } from "@/lib/saf-poc/storage";
+import { loadSafPocConfig } from "@/lib/saf-poc/config";
+import { SailPointApiError } from "@/lib/saf-poc/sailpoint";
+
+import { EXPIRY_PREFIX, type ExpiryAccount, type ExpiryRecord } from "@/lib/readonly-account/expiry";
+import { sailPointClientForDesk } from "@/lib/readonly-account/asana-desk";
+
+type IscClient = ReturnType<typeof sailPointClientForDesk>;
+
+export const LOGIN_SNAPSHOT_PREFIX = "READONLY_LOGIN#";
+export const LOGIN_SNAPSHOT_BATCH_SIZE = 10;
+export const SNAPSHOT_BEFORE_DEPROVISION_MS = 12_000;
+
+export type LoginEndReason = "requester" | "admin" | "system" | "unknown";
+
+export type LoginRecord = {
+  taskGid: string;
+  username: string;
+  identityId: string;
+  tenant: string;
+  passwordSetAt: string | null;
+  loginDates: string[];
+  lastCheckedAt: string;
+  extensionCount: number;
+  endedAt: string | null;
+  endReason: LoginEndReason | null;
+};
+
+export function loginSnapshotEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.READONLY_LOGIN_SNAPSHOT_ENABLED === "true";
+}
+
+export function loginRecordKey(taskGid: string, username: string): string {
+  const user = username.trim().toLowerCase();
+  return `${LOGIN_SNAPSHOT_PREFIX}${taskGid}#${user}`;
+}
+
+export function utcDateFromTimestamp(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return null;
+  }
+  if (/^\d{4}-\d{2}-\d{2}/.test(trimmed)) {
+    return trimmed.slice(0, 10);
+  }
+  const epoch = Date.parse(trimmed);
+  if (Number.isFinite(epoch)) {
+    return new Date(epoch).toISOString().slice(0, 10);
+  }
+  return null;
+}
+
+type AuthUserFields = {
+  lastPasswordChangeDate?: unknown;
+  lastLoginTimestamp?: unknown;
+};
+
+export function loginDatesFromAuthUser(authUser: AuthUserFields, existing: string[]): string[] {
+  const dates = new Set(existing);
+  const fromLogin =
+    typeof authUser.lastLoginTimestamp === "string"
+      ? utcDateFromTimestamp(authUser.lastLoginTimestamp)
+      : null;
+  if (fromLogin) {
+    dates.add(fromLogin);
+  }
+  return [...dates].sort();
+}
+
+export async function readAuthUser(
+  client: IscClient,
+  identityId: string,
+): Promise<AuthUserFields | null> {
+  if (!identityId) {
+    return null;
+  }
+  try {
+    return (await client.request(
+      "GET",
+      `/auth-users/v1/${encodeURIComponent(identityId)}`,
+    )) as AuthUserFields;
+  } catch (error) {
+    if (error instanceof SailPointApiError && error.status === 404) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+function todayUtc(now: Date): string {
+  return now.toISOString().slice(0, 10);
+}
+
+function accountUsername(entry: ExpiryAccount): string {
+  return (entry.signInName || entry.account).trim().toLowerCase();
+}
+
+export function mergeLoginRecord(
+  existing: LoginRecord | null,
+  input: {
+    taskGid: string;
+    username: string;
+    identityId: string;
+    tenant: string;
+    extensionCount: number;
+    authUser: AuthUserFields | null;
+    now: Date;
+  },
+): LoginRecord {
+  const passwordSetAt =
+    input.authUser && typeof input.authUser.lastPasswordChangeDate === "string"
+      ? input.authUser.lastPasswordChangeDate.trim() || null
+      : (existing?.passwordSetAt ?? null);
+  const loginDates = input.authUser
+    ? loginDatesFromAuthUser(input.authUser, existing?.loginDates ?? [])
+    : (existing?.loginDates ?? []);
+  return {
+    taskGid: input.taskGid,
+    username: input.username,
+    identityId: input.identityId || existing?.identityId || "",
+    tenant: input.tenant,
+    passwordSetAt,
+    loginDates,
+    lastCheckedAt: input.now.toISOString(),
+    extensionCount: input.extensionCount,
+    endedAt: existing?.endedAt ?? null,
+    endReason: existing?.endReason ?? null,
+  };
+}
+
+async function persistLoginRecord(
+  store: SafPocStore,
+  record: LoginRecord,
+): Promise<void> {
+  const key = loginRecordKey(record.taskGid, record.username);
+  const existing = await store.get<LoginRecord>(key);
+  const expect = existing?.lastCheckedAt ?? null;
+  let outcome = await store.putIfLastCheckedAt(key, record, expect);
+  if (outcome === "conflict" && existing) {
+    const latest = await store.get<LoginRecord>(key);
+    if (!latest) {
+      return;
+    }
+    const merged = mergeLoginRecord(latest, {
+      taskGid: record.taskGid,
+      username: record.username,
+      identityId: record.identityId || latest.identityId,
+      tenant: record.tenant,
+      extensionCount: Math.max(record.extensionCount, latest.extensionCount),
+      authUser: {
+        lastPasswordChangeDate: record.passwordSetAt,
+        lastLoginTimestamp:
+          record.loginDates.length > 0 ? record.loginDates[record.loginDates.length - 1] : undefined,
+      },
+      now: new Date(record.lastCheckedAt),
+    });
+    merged.loginDates = [...new Set([...latest.loginDates, ...record.loginDates])].sort();
+    merged.passwordSetAt = record.passwordSetAt ?? latest.passwordSetAt;
+    outcome = await store.putIfLastCheckedAt(key, merged, latest.lastCheckedAt);
+  }
+  void outcome;
+}
+
+export type SnapshotCandidate = {
+  taskGid: string;
+  account: ExpiryAccount;
+  extensionCount: number;
+};
+
+export function selectSnapshotCandidates(
+  expiryRecords: ExpiryRecord[],
+  loginRecords: LoginRecord[],
+  now: Date,
+  limit = LOGIN_SNAPSHOT_BATCH_SIZE,
+): SnapshotCandidate[] {
+  const today = todayUtc(now);
+  const lastCheckedByKey = new Map(
+    loginRecords.map((record) => [loginRecordKey(record.taskGid, record.username), record.lastCheckedAt]),
+  );
+  const queue: Array<SnapshotCandidate & { sortKey: string }> = [];
+  for (const record of expiryRecords) {
+    if (record.removedAt) {
+      continue;
+    }
+    const extensionCount = record.extensionCount ?? 0;
+    for (const account of record.accounts) {
+      if (account.removedAt || !account.identityId) {
+        continue;
+      }
+      const username = accountUsername(account);
+      const key = loginRecordKey(record.taskGid, username);
+      const lastChecked = lastCheckedByKey.get(key);
+      if (lastChecked && lastChecked.slice(0, 10) === today) {
+        continue;
+      }
+      queue.push({
+        taskGid: record.taskGid,
+        account,
+        extensionCount,
+        sortKey: lastChecked ?? "",
+      });
+    }
+  }
+  queue.sort((left, right) => left.sortKey.localeCompare(right.sortKey));
+  return queue.slice(0, limit).map(({ sortKey: _sortKey, ...rest }) => {
+    void _sortKey;
+    return rest;
+  });
+}
+
+export async function snapshotOneAccount(
+  store: SafPocStore,
+  candidate: SnapshotCandidate,
+  options: { client?: IscClient; now?: Date; tenant?: string } = {},
+): Promise<"ok" | "rate_limited" | "failed"> {
+  const now = options.now ?? new Date();
+  const client = options.client ?? sailPointClientForDesk();
+  const tenant = options.tenant ?? loadSafPocConfig().tenant ?? "";
+  const username = accountUsername(candidate.account);
+  const key = loginRecordKey(candidate.taskGid, username);
+  const existing = await store.get<LoginRecord>(key);
+  try {
+    const authUser = await readAuthUser(client, candidate.account.identityId!);
+    if (!authUser) {
+      const ended: LoginRecord = {
+        taskGid: candidate.taskGid,
+        username,
+        identityId: candidate.account.identityId ?? "",
+        tenant,
+        passwordSetAt: existing?.passwordSetAt ?? null,
+        loginDates: existing?.loginDates ?? [],
+        lastCheckedAt: now.toISOString(),
+        extensionCount: candidate.extensionCount,
+        endedAt: existing?.endedAt ?? now.toISOString(),
+        endReason: existing?.endReason ?? "unknown",
+      };
+      await persistLoginRecord(store, ended);
+      return "ok";
+    }
+    const record = mergeLoginRecord(existing, {
+      taskGid: candidate.taskGid,
+      username,
+      identityId: candidate.account.identityId ?? "",
+      tenant,
+      extensionCount: candidate.extensionCount,
+      authUser,
+      now,
+    });
+    await persistLoginRecord(store, record);
+    return "ok";
+  } catch (error) {
+    if (error instanceof SailPointApiError && error.status === 429) {
+      return "rate_limited";
+    }
+    console.error(
+      JSON.stringify({
+        timestamp: now.toISOString(),
+        kind: "login-snapshot",
+        taskGid: candidate.taskGid,
+        error: error instanceof Error ? error.message : "unknown_error",
+      }),
+    );
+    return "failed";
+  }
+}
+
+export async function runLoginSnapshotBatch(
+  store: SafPocStore,
+  options: { now?: Date; client?: IscClient; tenant?: string } = {},
+): Promise<{ checked: number; failed: number; rateLimited: boolean; remaining: number }> {
+  const now = options.now ?? new Date();
+  const expiryDocs = await store.list<ExpiryRecord>(EXPIRY_PREFIX);
+  const loginDocs = await store.list<LoginRecord>(LOGIN_SNAPSHOT_PREFIX);
+  const records = expiryDocs.map((doc) => doc.value).filter(Boolean) as ExpiryRecord[];
+  const logins = loginDocs.map((doc) => doc.value).filter(Boolean) as LoginRecord[];
+  const allCandidates = selectSnapshotCandidates(records, logins, now, 10_000);
+  const batch = allCandidates.slice(0, LOGIN_SNAPSHOT_BATCH_SIZE);
+  let checked = 0;
+  let failed = 0;
+  let rateLimited = false;
+  for (const candidate of batch) {
+    const result = await snapshotOneAccount(store, candidate, options);
+    if (result === "rate_limited") {
+      rateLimited = true;
+      break;
+    }
+    if (result === "failed") {
+      failed += 1;
+      continue;
+    }
+    checked += 1;
+  }
+  const remaining = Math.max(0, allCandidates.length - checked - (rateLimited ? 1 : 0) - failed);
+  console.log(
+    JSON.stringify({
+      timestamp: now.toISOString(),
+      kind: "login-snapshot-batch",
+      checked,
+      failed,
+      remaining,
+      rateLimited,
+    }),
+  );
+  return { checked, failed, rateLimited, remaining };
+}
+
+export async function snapshotBeforeDeprovision(
+  store: SafPocStore,
+  input: {
+    taskGid: string;
+    account: ExpiryAccount;
+    extensionCount: number;
+    client?: IscClient;
+    timeoutMs?: number;
+  },
+): Promise<void> {
+  const timeoutMs = input.timeoutMs ?? SNAPSHOT_BEFORE_DEPROVISION_MS;
+  await Promise.race([
+    snapshotOneAccount(store, {
+      taskGid: input.taskGid,
+      account: input.account,
+      extensionCount: input.extensionCount,
+    }, { client: input.client }),
+    new Promise<"timeout">((resolve) => {
+      setTimeout(() => resolve("timeout"), timeoutMs);
+    }),
+  ]).catch((error) => {
+    console.error(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        kind: "login-snapshot-deprovision",
+        taskGid: input.taskGid,
+        error: error instanceof Error ? error.message : "unknown_error",
+      }),
+    );
+  });
+}
+
+export async function closeLoginRecordsAfterDeprovision(
+  store: SafPocStore,
+  input: {
+    taskGid: string;
+    account: ExpiryAccount;
+    endReason: LoginEndReason;
+    now?: Date;
+  },
+): Promise<void> {
+  const now = input.now ?? new Date();
+  const username = accountUsername(input.account);
+  const key = loginRecordKey(input.taskGid, username);
+  const existing = await store.get<LoginRecord>(key);
+  const tenant = loadSafPocConfig().tenant ?? "";
+  const next: LoginRecord = existing ?? {
+    taskGid: input.taskGid,
+    username,
+    identityId: input.account.identityId ?? "",
+    tenant,
+    passwordSetAt: null,
+    loginDates: [],
+    lastCheckedAt: now.toISOString(),
+    extensionCount: 0,
+    endedAt: null,
+    endReason: null,
+  };
+  await store.put(key, {
+    ...next,
+    endedAt: now.toISOString(),
+    endReason: input.endReason,
+    lastCheckedAt: now.toISOString(),
+  });
+}
+
+export function endReasonFromAnswerSource(
+  source: "requester" | "admin" | "system" | undefined,
+): LoginEndReason {
+  if (source === "requester") {
+    return "requester";
+  }
+  if (source === "admin") {
+    return "admin";
+  }
+  if (source === "system") {
+    return "system";
+  }
+  return "unknown";
+}

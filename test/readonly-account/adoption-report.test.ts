@@ -1,0 +1,246 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+
+import {
+  buildAdoptionReport,
+  declineBucketForReason,
+  taskIncludedInAdoptionReport,
+  type AdoptionReportTask,
+} from "@/lib/readonly-account/adoption-report";
+import { MNDA_NOT_SIGNED_REASON, TOO_MANY_EMAILS_REASON } from "@/lib/readonly-account/asana";
+import type { LoginRecord } from "@/lib/readonly-account/login-snapshot";
+import { reportOutputLooksLikeLeak } from "@/lib/readonly-account/report-leak";
+import { renderAdoptionReportCsv, renderAdoptionReportHtml } from "@/lib/readonly-account/report-render";
+import {
+  mergeLoginRecord,
+  selectSnapshotCandidates,
+  LOGIN_SNAPSHOT_BATCH_SIZE,
+  utcDateFromTimestamp,
+} from "@/lib/readonly-account/login-snapshot";
+import type { ExpiryRecord } from "@/lib/readonly-account/expiry";
+import { createFileStore } from "@/lib/saf-poc/storage";
+
+function customerNotes(company: string, email: string): string {
+  return [
+    "Request For: Customer",
+    `Prospect/Customer: ${company}`,
+    "MNDA Signed?: Yes",
+    `Main Contact Email(s): ${email}`,
+  ].join("\n");
+}
+
+describe("adoption report funnel", () => {
+  const desk = { doneStatus: "Implemented", declinedStatus: "Declined" };
+
+  it("counts activated and returned companies from login records", () => {
+    const tasks: AdoptionReportTask[] = [
+      {
+        taskGid: "1000000000001",
+        cohortDate: "2026-12-01",
+        status: "Implemented",
+        notes: customerNotes("Acme Inc", "lead@example.com"),
+      },
+      {
+        taskGid: "1000000000002",
+        cohortDate: "2026-12-05",
+        status: "Implemented",
+        notes: customerNotes("Beta Co", "other@example.com"),
+      },
+    ];
+    const logins: LoginRecord[] = [
+      {
+        taskGid: "1000000000001",
+        username: "happy.falcon",
+        identityId: "id-1",
+        tenant: "company26548-poc",
+        passwordSetAt: "2026-12-02T00:00:00.000Z",
+        loginDates: ["2026-12-02", "2026-12-04"],
+        lastCheckedAt: "2026-12-04T10:00:00.000Z",
+        extensionCount: 0,
+        endedAt: null,
+        endReason: null,
+      },
+    ];
+    const report = buildAdoptionReport(tasks, logins, {
+      from: "2026-12-01",
+      to: "2026-12-31",
+      reportDate: "2026-12-10",
+      ...desk,
+    });
+    assert.equal(report.totals.companiesRequested, 2);
+    assert.equal(report.totals.companiesActivated, 1);
+    assert.equal(report.totals.companiesReturned, 1);
+    assert.equal(report.totals.companiesActivationUnknown, 1);
+  });
+
+  it("merges company aliases", () => {
+    const tasks: AdoptionReportTask[] = [
+      {
+        taskGid: "1000000000001",
+        cohortDate: "2026-12-01",
+        status: "Implemented",
+        notes: customerNotes("Acme", "a@example.com"),
+      },
+      {
+        taskGid: "1000000000002",
+        cohortDate: "2026-12-02",
+        status: "Implemented",
+        notes: customerNotes("Acme Inc", "b@example.com"),
+      },
+    ];
+    const report = buildAdoptionReport(tasks, [], {
+      from: "2026-12-01",
+      to: "2026-12-31",
+      reportDate: "2026-12-10",
+      aliases: [{ canonical: "Acme", matches: ["Acme Inc"] }],
+      ...desk,
+    });
+    assert.equal(report.totals.companiesRequested, 1);
+  });
+
+  it("excludes internal and sailpoint customer emails", () => {
+    const internal: AdoptionReportTask = {
+      taskGid: "1000000000003",
+      cohortDate: "2026-12-01",
+      status: "Implemented",
+      notes: "Request For: Internal SailPoint employee\nProspect/Customer: SailPoint",
+    };
+    const staff: AdoptionReportTask = {
+      taskGid: "1000000000004",
+      cohortDate: "2026-12-01",
+      status: "Implemented",
+      notes: customerNotes("Customer", "rep@sailpoint.com"),
+    };
+    assert.equal(taskIncludedInAdoptionReport(internal, {}), false);
+    assert.equal(taskIncludedInAdoptionReport(staff, {}), false);
+  });
+
+  it("groups decline reasons", () => {
+    assert.equal(declineBucketForReason(MNDA_NOT_SIGNED_REASON), "mnda");
+    assert.equal(declineBucketForReason(TOO_MANY_EMAILS_REASON), "too_many_emails");
+    assert.equal(declineBucketForReason("SailPoint did not create the account"), "technical");
+  });
+});
+
+describe("login snapshot helpers", () => {
+  it("parses ISO and epoch timestamps to UTC dates", () => {
+    assert.equal(utcDateFromTimestamp("2026-12-03T15:04:05.000Z"), "2026-12-03");
+    assert.equal(utcDateFromTimestamp("2026-12-03"), "2026-12-03");
+  });
+
+  it("dedupes login dates on merge", () => {
+    const first = mergeLoginRecord(null, {
+      taskGid: "1",
+      username: "user",
+      identityId: "id",
+      tenant: "t",
+      extensionCount: 0,
+      authUser: { lastLoginTimestamp: "2026-12-01T08:00:00.000Z" },
+      now: new Date("2026-12-01T09:00:00.000Z"),
+    });
+    const second = mergeLoginRecord(first, {
+      taskGid: "1",
+      username: "user",
+      identityId: "id",
+      tenant: "t",
+      extensionCount: 0,
+      authUser: { lastLoginTimestamp: "2026-12-01T18:00:00.000Z" },
+      now: new Date("2026-12-01T20:00:00.000Z"),
+    });
+    assert.deepEqual(second.loginDates, ["2026-12-01"]);
+  });
+
+  it("orders snapshot batch as 10 per tick", () => {
+    const records: ExpiryRecord[] = [
+      {
+        taskGid: "1",
+        slackUserId: "U1",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        accounts: [{ account: "a", signInName: "a", identityId: "id-a", expiresAt: "2027-01-01T00:00:00.000Z" }],
+      },
+    ];
+    const logins: LoginRecord[] = [];
+    const now = new Date("2026-12-15T12:00:00.000Z");
+    for (let index = 0; index < 25; index += 1) {
+      records.push({
+        taskGid: String(index + 2),
+        slackUserId: "U1",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        accounts: [
+          {
+            account: `u${index}`,
+            signInName: `u${index}`,
+            identityId: `id-${index}`,
+            expiresAt: "2027-01-01T00:00:00.000Z",
+          },
+        ],
+      });
+    }
+    const batch = selectSnapshotCandidates(records, logins, now, LOGIN_SNAPSHOT_BATCH_SIZE);
+    assert.equal(batch.length, 10);
+  });
+
+  it("conditional put prevents lost login dates", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "login-snapshot-"));
+    const store = createFileStore(path.join(dir, "state.json"));
+    const key = "READONLY_LOGIN#1#user";
+    const record = {
+      taskGid: "1",
+      username: "user",
+      identityId: "id",
+      tenant: "t",
+      passwordSetAt: null,
+      loginDates: ["2026-12-01"],
+      lastCheckedAt: "2026-12-01T10:00:00.000Z",
+      extensionCount: 0,
+      endedAt: null,
+      endReason: null,
+    };
+    await store.put(key, record);
+    const conflict = await store.putIfLastCheckedAt(
+      key,
+      { ...record, loginDates: ["2026-12-01", "2026-12-02"], lastCheckedAt: "2026-12-02T10:00:00.000Z" },
+      "2026-12-01T09:00:00.000Z",
+    );
+    assert.equal(conflict, "conflict");
+    const ok = await store.putIfLastCheckedAt(
+      key,
+      { ...record, loginDates: ["2026-12-01", "2026-12-02"], lastCheckedAt: "2026-12-02T10:00:00.000Z" },
+      "2026-12-01T10:00:00.000Z",
+    );
+    assert.equal(ok, "written");
+    const saved = await store.get<LoginRecord>(key);
+    assert.deepEqual(saved?.loginDates, ["2026-12-01", "2026-12-02"]);
+  });
+});
+
+describe("report output leak check", () => {
+  it("flags emails in rendered output", () => {
+    const report = buildAdoptionReport(
+      [
+        {
+          taskGid: "1000000000001",
+          cohortDate: "2026-12-01",
+          status: "Implemented",
+          notes: customerNotes("Safe Co", "hidden@example.com"),
+        },
+      ],
+      [],
+      {
+        from: "2026-12-01",
+        to: "2026-12-31",
+        reportDate: "2026-12-10",
+        doneStatus: "Implemented",
+        declinedStatus: "Declined",
+      },
+    );
+    const html = renderAdoptionReportHtml(report);
+    const csv = renderAdoptionReportCsv(report);
+    assert.equal(reportOutputLooksLikeLeak(html), null);
+    assert.equal(reportOutputLooksLikeLeak(csv), null);
+    assert.equal(reportOutputLooksLikeLeak("contact hidden@example.com"), "email address");
+  });
+});
