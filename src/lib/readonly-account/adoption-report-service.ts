@@ -3,7 +3,6 @@ import type { SafPocStore } from "@/lib/saf-poc/storage";
 import { buildAdoptionReport, type AdoptionReportResult } from "@/lib/readonly-account/adoption-report";
 import { loadAsanaDesk, sailPointClientForDesk } from "@/lib/readonly-account/asana-desk";
 import { asanaReportLinkContext, listAdoptionReportTasks } from "@/lib/readonly-account/asana";
-import { slackUserIdFromNotes, slackDisplayName } from "@/lib/readonly-account/slack-dm";
 import { EXPIRY_PREFIX, type ExpiryRecord } from "@/lib/readonly-account/expiry";
 import { LOGIN_SNAPSHOT_PREFIX, type LoginRecord } from "@/lib/readonly-account/login-snapshot";
 import {
@@ -85,34 +84,6 @@ async function tenantAccountsByTask(): Promise<TenantScanResult> {
   }
 }
 
-async function slackDisplayNamesForTasks(
-  tasks: Awaited<ReturnType<typeof listAdoptionReportTasks>>,
-  expiryRecords: ExpiryRecord[],
-): Promise<Map<string, string>> {
-  const expiryByTask = new Map(expiryRecords.map((record) => [record.taskGid, record]));
-  const ids = new Set<string>();
-  for (const task of tasks) {
-    const fromNotes = slackUserIdFromNotes(task.notes);
-    if (fromNotes) {
-      ids.add(fromNotes);
-    }
-    const fromExpiry = expiryByTask.get(task.taskGid)?.slackUserId?.trim();
-    if (fromExpiry) {
-      ids.add(fromExpiry);
-    }
-  }
-  const names = new Map<string, string>();
-  await Promise.all(
-    [...ids].map(async (id) => {
-      const display = await slackDisplayName(id);
-      if (display) {
-        names.set(id, display);
-      }
-    }),
-  );
-  return names;
-}
-
 export async function buildAdoptionReportFromSources(
   store: SafPocStore,
   input: {
@@ -156,7 +127,6 @@ export async function buildOperatorReportFromSources(
     tenantAccountsByTask(),
     asanaReportLinkContext({ desk }),
   ]);
-  const slackDisplayNames = await slackDisplayNamesForTasks(tasks, expiryRecords);
   const now = input.now ?? new Date();
   return buildOperatorAdoptionReport(tasks, expiryRecords, logins, tenantScan.byTask, {
     from: input.from,
@@ -166,8 +136,8 @@ export async function buildOperatorReportFromSources(
     excludedTaskGids: excludedReportTaskGids(),
     now,
     asanaLinks,
-    slackDisplayNames,
     tenantByAccountId: tenantScan.byAccountId,
+    loginSnapshotRecordCount: logins.length,
     tenantScan: {
       accountCount: tenantScan.accountCount,
       linkedTaskCount: tenantScan.linkedTaskCount,

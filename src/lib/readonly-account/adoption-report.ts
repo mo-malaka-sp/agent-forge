@@ -20,6 +20,10 @@ export type AdoptionReportTask = {
   status: string;
   notes: string;
   declineReason?: string | null;
+  /** Submitter Name custom field when notes omit Requester. */
+  submitterName?: string;
+  /** Sandbox account custom field (desk label) when fulfillment notes are absent. */
+  sandboxFromField?: string;
 };
 
 export type AdoptionReportOptions = {

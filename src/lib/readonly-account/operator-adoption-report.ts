@@ -1,11 +1,10 @@
 import {
   customerNameFromNotes,
   requestTypeFromNotes,
-  requesterNameFromNotes,
+  requesterDisplayName,
   sandboxAccountsFromNotes,
   type TestDriveRequestType,
 } from "@/lib/readonly-account/asana";
-import { slackUserIdFromNotes } from "@/lib/readonly-account/slack-dm";
 import type { AdoptionReportTask } from "@/lib/readonly-account/adoption-report";
 import { EXPIRY_PREFIX, type ExpiryAccount, type ExpiryRecord } from "@/lib/readonly-account/expiry";
 import type { LoginRecord } from "@/lib/readonly-account/login-snapshot";
@@ -59,6 +58,7 @@ export type OperatorAdoptionReport = {
     tenantAccountCount: number;
     tenantLinkedToTaskCount: number;
     tenantScanError?: string;
+    loginSnapshotRecords: number;
     withoutExpiryRecord: number;
     implementedWithoutSnapshot: number;
   };
@@ -118,20 +118,9 @@ function flagsFor(input: {
   return flags;
 }
 
-function requesterLabel(
-  task: AdoptionReportTask,
-  expiry: ExpiryRecord | undefined,
-  slackNames: Map<string, string>,
-): string {
-  const fromNotes = requesterNameFromNotes(task.notes);
-  if (fromNotes) {
-    return fromNotes;
-  }
-  const slackUserId = slackUserIdFromNotes(task.notes) || expiry?.slackUserId?.trim() || "";
-  if (!slackUserId) {
-    return "—";
-  }
-  return slackNames.get(slackUserId) ?? slackUserId;
+function requesterLabel(task: AdoptionReportTask): string {
+  const name = requesterDisplayName(task.notes, task.submitterName ?? "");
+  return name || "—";
 }
 
 function accountCreatedAtFor(
@@ -169,8 +158,8 @@ export function buildOperatorAdoptionReport(
     excludedTaskGids: string[];
     now?: Date;
     asanaLinks?: OperatorAsanaLinks | null;
-    slackDisplayNames?: Map<string, string>;
     tenantByAccountId?: Map<string, TenantAccountMeta>;
+    loginSnapshotRecordCount?: number;
     tenantScan?: { accountCount: number; linkedTaskCount: number; error?: string };
   },
 ): OperatorAdoptionReport {
@@ -178,7 +167,6 @@ export function buildOperatorAdoptionReport(
   const excluded = new Set(options.excludedTaskGids);
   const cohortTasks = tasks.filter((task) => dateInRange(task.cohortDate, options.from, options.to));
   const expiryByTask = new Map(expiryRecords.map((record) => [record.taskGid, record]));
-  const slackNames = options.slackDisplayNames ?? new Map<string, string>();
   const tenantByAccountId = options.tenantByAccountId ?? new Map<string, TenantAccountMeta>();
   const rows = new Map<string, OperatorAccountRow>();
 
@@ -228,7 +216,7 @@ export function buildOperatorAdoptionReport(
       endedAt: login?.endedAt ?? null,
       accountCreatedAt: accountCreatedAtFor(sandboxAccount, task, expiry, tenantByAccountId, implemented),
       onTenant,
-      requester: requesterLabel(task, expiry, slackNames),
+      requester: requesterLabel(task),
       test,
       flags: flagsFor({
         implemented,
@@ -254,6 +242,9 @@ export function buildOperatorAdoptionReport(
     const sandboxNames = new Set<string>();
     for (const name of sandboxAccountsFromNotes(task.notes)) {
       sandboxNames.add(name);
+    }
+    if (task.sandboxFromField) {
+      sandboxNames.add(task.sandboxFromField);
     }
     for (const tenantAccount of tenantAccounts) {
       sandboxNames.add(tenantAccount.accountId);
@@ -311,6 +302,7 @@ export function buildOperatorAdoptionReport(
       tenantAccountCount: options.tenantScan?.accountCount ?? [...tenantByTask.values()].reduce((sum, list) => sum + list.length, 0),
       tenantLinkedToTaskCount: options.tenantScan?.linkedTaskCount ?? 0,
       tenantScanError: options.tenantScan?.error,
+      loginSnapshotRecords: options.loginSnapshotRecordCount ?? 0,
       withoutExpiryRecord,
       implementedWithoutSnapshot,
     },

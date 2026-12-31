@@ -16,6 +16,13 @@ describe("Requester name parsing", () => {
     assert.equal(requesterNameFromNotes("Requester: Mo Malaka\nRequest For: Internal SailPoint employee"), "Mo Malaka");
   });
 
+  it("reads Requester on the same line as Request For in the submission blurb", () => {
+    const blurb =
+      "A new SAF Test Drive Request has been submitted! Requester: Tim Baker, Request For: Internal SailPoint employee";
+    assert.equal(requesterNameFromNotes(blurb), "Tim Baker");
+    assert.equal(requestTypeFromNotes(blurb), "internal");
+  });
+
   it("returns empty when the line is missing or still holds an unfilled variable", () => {
     assert.equal(requesterNameFromNotes("Request For: Internal SailPoint employee"), "");
     assert.equal(requesterNameFromNotes("Requester: {Person who used this workflow}"), "");

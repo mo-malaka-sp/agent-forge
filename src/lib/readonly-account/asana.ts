@@ -646,11 +646,15 @@ const EMAIL_IN_TEXT = /[a-z0-9._%+-]+@[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/g;
 const PROSPECT_LINE = /^\s*Prospect\/Customer:[ \t]*(.*)$/im;
 // Written by the intake form as "Request For: Internal SailPoint employee | Customer | Partner".
 const REQUEST_FOR_LINE = /^\s*Request For:[ \t]*(.+?)\s*$/im;
+const REQUEST_FOR_INLINE = /Request For:\s*([^,\n]+)/i;
 
 export type TestDriveRequestType = "internal" | "customer" | "partner";
 
 export function requestTypeFromNotes(notes: string): TestDriveRequestType | null {
-  const raw = notes.match(REQUEST_FOR_LINE)?.[1]?.trim().toLowerCase() ?? "";
+  const raw =
+    notes.match(REQUEST_FOR_LINE)?.[1]?.trim().toLowerCase() ??
+    notes.match(REQUEST_FOR_INLINE)?.[1]?.trim().toLowerCase() ??
+    "";
   if (!raw) {
     return null;
   }
@@ -720,15 +724,49 @@ export function customerNameFromNotes(notes: string): string {
   return (notes.match(PROSPECT_LINE)?.[1] ?? "").trim();
 }
 
-// The internal requester's Slack display name, written by the workflow as "Requester: {name}".
+// The internal requester's display name, written by the workflow as "Requester: {name}".
 // Empty when the line is missing or still holds an unfilled variable, so the caller can fall back.
 const REQUESTER_LINE = /^\s*Requester:[ \t]*(.*)$/im;
-export function requesterNameFromNotes(notes: string): string {
-  const raw = (notes.match(REQUESTER_LINE)?.[1] ?? "").replace(/\s+/g, " ").trim();
-  if (!raw || /[{}<>]/.test(raw)) {
+const REQUESTER_INLINE = /Requester:\s*([^,\n]+)/i;
+
+function cleanPersonLabel(raw: string): string {
+  const normalized = raw.replace(/\s+/g, " ").trim();
+  const withoutComma = normalized.includes(",") ? normalized.slice(0, normalized.indexOf(",")).trim() : normalized;
+  if (!withoutComma || /[{}<>]/.test(withoutComma) || /^<@/.test(withoutComma)) {
     return "";
   }
-  return raw.slice(0, 80);
+  return withoutComma.slice(0, 80);
+}
+
+export function requesterNameFromNotes(notes: string): string {
+  const fromLine = notes.match(REQUESTER_LINE)?.[1] ?? "";
+  const fromInline = notes.match(REQUESTER_INLINE)?.[1] ?? "";
+  return cleanPersonLabel(fromLine) || cleanPersonLabel(fromInline);
+}
+
+const SUBMITTER_FIELD = /submitter\s*name/i;
+
+export function submitterNameFromCustomFields(fields: AsanaCustomField[] | undefined): string {
+  const field = (fields ?? []).find((item) => SUBMITTER_FIELD.test((item.name ?? "").trim()));
+  if (!field) {
+    return "";
+  }
+  const people = field.people_value?.[0]?.name?.trim() ?? "";
+  return cleanPersonLabel(field.text_value ?? field.display_value ?? people ?? "");
+}
+
+export function customFieldTextByName(fields: AsanaCustomField[] | undefined, fieldName: string): string {
+  const wanted = fieldName.trim().toLowerCase();
+  if (!wanted) {
+    return "";
+  }
+  const field = (fields ?? []).find((item) => (item.name ?? "").trim().toLowerCase() === wanted);
+  return (field?.text_value || field?.display_value || "").trim();
+}
+
+/** Requester from notes or the Submitter Name custom field (no Slack lookup). */
+export function requesterDisplayName(notes: string, submitterFromField = ""): string {
+  return requesterNameFromNotes(notes) || cleanPersonLabel(submitterFromField) || "";
 }
 
 // Account emails are kept in their own block, outside the fulfillment block that Power Automate
@@ -2246,15 +2284,7 @@ export async function commentAsanaOnce(
 /** Asana tasks for the company-level adoption report. Read-only; includes notes for in-memory parsing only. */
 export async function listAdoptionReportTasks(
   options: AsanaCallOptions = {},
-): Promise<
-  Array<{
-    taskGid: string;
-    cohortDate: string;
-    status: string;
-    notes: string;
-    declineReason?: string | null;
-  }>
-> {
+): Promise<import("@/lib/readonly-account/adoption-report").AdoptionReportTask[]> {
   const desk = options.desk ?? (await loadAsanaDesk());
   const gap = deskGap(desk);
   if (gap) {
@@ -2263,14 +2293,17 @@ export async function listAdoptionReportTasks(
   const token = asanaAccessToken(options.token, desk);
   const fetchImpl = options.fetchImpl ?? fetch;
   const projectGid = await resolveProjectGid(token, fetchImpl, options.projectGid, desk);
-  const fields = "gid,created_at,notes,custom_type_status_option.name";
-  const collected: Array<{
-    taskGid: string;
-    cohortDate: string;
-    status: string;
-    notes: string;
-    declineReason?: string | null;
-  }> = [];
+  const fields = [
+    "gid",
+    "created_at",
+    "notes",
+    "custom_type_status_option.name",
+    "custom_fields.name",
+    "custom_fields.display_value",
+    "custom_fields.text_value",
+    "custom_fields.people_value.name",
+  ].join(",");
+  const collected: import("@/lib/readonly-account/adoption-report").AdoptionReportTask[] = [];
   let offset: string | undefined;
   for (let page = 0; page < 50; page += 1) {
     const url = new URL(`${ASANA_API}/projects/${projectGid}/tasks`);
@@ -2291,6 +2324,7 @@ export async function listAdoptionReportTasks(
         created_at?: string;
         notes?: string;
         custom_type_status_option?: { name?: string };
+        custom_fields?: AsanaCustomField[];
       }>;
       next_page?: { offset?: string };
     };
@@ -2303,12 +2337,15 @@ export async function listAdoptionReportTasks(
         continue;
       }
       const status = task.custom_type_status_option?.name?.trim() ?? "";
+      const customFields = task.custom_fields ?? [];
       collected.push({
         taskGid: task.gid,
         cohortDate: created,
         status,
         notes: task.notes ?? "",
         declineReason: null,
+        submitterName: submitterNameFromCustomFields(customFields),
+        sandboxFromField: customFieldTextByName(customFields, desk.accountField),
       });
     }
     offset = body.next_page?.offset;

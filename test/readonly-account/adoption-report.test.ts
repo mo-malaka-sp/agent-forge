@@ -284,6 +284,27 @@ describe("operator adoption report", () => {
     assert.equal(fromNotes.accounts[0]!.sandboxAccount, "jolly.tiger1234");
     assert.equal(fromNotes.accounts[0]!.onTenant, true);
     assert.equal(fromNotes.accounts[0]!.requester, "Mo Malaka");
+    const withField = buildOperatorAdoptionReport(
+      [
+        {
+          ...tasks[0]!,
+          notes: "",
+          submitterName: "Tim Baker",
+          sandboxFromField: "jolly.tiger1234",
+        },
+      ],
+      [],
+      [],
+      new Map(),
+      {
+        from: "2026-12-01",
+        to: "2026-12-31",
+        reportDate: "2026-12-31",
+        doneStatus: "Implemented",
+        excludedTaskGids: [],
+      },
+    );
+    assert.equal(withField.accounts[0]!.requester, "Tim Baker");
 
     const fromTenant = buildOperatorAdoptionReport(
       [{ ...tasks[0]!, notes: "Request For: Internal SailPoint employee\n" }],
