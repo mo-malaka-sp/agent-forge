@@ -61,7 +61,7 @@ async function GETUnscoped(request: NextRequest) {
     }
     const leak = reportOutputLooksLikeLeak(body, { operator });
     if (leak) {
-      throw new Error(`Report output blocked: possible ${leak}.`);
+      throw new Error(`Report output blocked: ${leak}.`);
     }
     if (parsed.format === "csv") {
       return new Response(body, {

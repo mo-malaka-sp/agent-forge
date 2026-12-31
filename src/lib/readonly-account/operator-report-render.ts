@@ -119,7 +119,7 @@ export function renderOperatorReportHtml(report: OperatorAdoptionReport): string
     <p>${escapeHtml(report.periodFrom)} → ${escapeHtml(report.periodTo)} · Report date ${escapeHtml(report.reportDate)}</p>
   </header>
   <main class="wrap">
-    <p class="note">One row per sandbox account. Customer contact emails and one-time codes are not shown. <strong>test</strong> = task on <code>READONLY_REPORT_EXCLUDED_TASK_GIDS</code>. Login dates need the snapshot job; tenant column uses TestDriveUsers.</p>
+    <p class="note">One row per sandbox account. Customer contact emails and login codes from Asana are not shown. <strong>test</strong> = task on <code>READONLY_REPORT_EXCLUDED_TASK_GIDS</code>. Login dates need the snapshot job; tenant column uses TestDriveUsers.</p>
     <div class="tiles">
       <div class="tile"><div class="label">Accounts</div><div class="value">${t.accounts}</div></div>
       <div class="tile"><div class="label">Implemented</div><div class="value">${t.implemented}</div></div>

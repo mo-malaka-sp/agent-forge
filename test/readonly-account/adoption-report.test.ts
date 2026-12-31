@@ -289,5 +289,10 @@ describe("report output leak check", () => {
     assert.equal(reportOutputLooksLikeLeak(html), null);
     assert.equal(reportOutputLooksLikeLeak(csv), null);
     assert.equal(reportOutputLooksLikeLeak("contact hidden@example.com"), "email address");
+    assert.equal(reportOutputLooksLikeLeak("Initial password: 735598"), "one-time code");
+    assert.equal(
+      reportOutputLooksLikeLeak("One row per sandbox account. Customer contact emails and login codes from Asana are not shown. 2026-12-31"),
+      null,
+    );
   });
 });
