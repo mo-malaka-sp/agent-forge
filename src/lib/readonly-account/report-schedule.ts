@@ -23,7 +23,12 @@ export type ReportRunRecord = {
   status: "claimed" | "sent" | "failed";
   attempts: number;
   lastError?: string;
-  totals?: { companiesRequested: number; companiesActivated: number };
+  totals?: {
+    companiesRequested?: number;
+    companiesActivated?: number;
+    accounts?: number;
+    activated?: number;
+  };
 };
 
 export function reportScheduleEnabled(env: NodeJS.ProcessEnv = process.env): boolean {

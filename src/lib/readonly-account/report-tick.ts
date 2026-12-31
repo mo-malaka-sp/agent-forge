@@ -1,11 +1,9 @@
 import type { SafPocStore } from "@/lib/saf-poc/storage";
 import { resolveBaseUrl } from "@/lib/url";
 
-import { buildAdoptionReportFromSources } from "@/lib/readonly-account/adoption-report-service";
+import { buildOperatorReportFromSources } from "@/lib/readonly-account/adoption-report-service";
 import { adminChannelId } from "@/lib/readonly-account/admin-channel";
-import {
-  adoptionReportSlackSummary,
-} from "@/lib/readonly-account/report-render";
+import { operatorReportSlackSummary } from "@/lib/readonly-account/operator-report-render";
 import {
   claimReportRun,
   dueReportPeriod,
@@ -46,16 +44,16 @@ export async function runScheduledAdoptionReportIfDue(
     return { ran: true, periodId: period.periodId, error: "Admin channel not configured." };
   }
   try {
-    const report = await buildAdoptionReportFromSources(store, {
+    const report = await buildOperatorReportFromSources(store, {
       from: period.from,
       to: period.to,
       now,
     });
     const base = options.baseUrl ?? process.env.AGENTFORGE_BASE_URL?.trim() ?? "";
     const link = base
-      ? `${base.replace(/\/$/, "")}/api/readonly-account/report?from=${period.from}&to=${period.to}&format=html`
+      ? `${base.replace(/\/$/, "")}/api/readonly-account/report?from=${period.from}&to=${period.to}`
       : "(set AGENTFORGE_BASE_URL for a report link)";
-    const text = `${adoptionReportSlackSummary(report)}\n${link}`;
+    const text = `${operatorReportSlackSummary(report)}\n${link}`;
     await postChannelMessage({ channel, text });
     await store.put<ReportRunRecord>(reportRunKey(period.periodId), {
       periodId: period.periodId,
@@ -64,8 +62,8 @@ export async function runScheduledAdoptionReportIfDue(
       status: "sent",
       attempts: 1,
       totals: {
-        companiesRequested: report.totals.companiesRequested,
-        companiesActivated: report.totals.companiesActivated,
+        accounts: report.totals.accounts,
+        activated: report.totals.activated,
       },
     });
     return { ran: true, periodId: period.periodId };

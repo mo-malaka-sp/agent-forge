@@ -2,11 +2,16 @@ import { z } from "zod";
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 
+/** Query params for the operator HTML report (`GET /api/readonly-account/report`). */
+export const operatorReportQuerySchema = z.object({
+  from: isoDate,
+  to: isoDate,
+});
+
+/** @deprecated Leadership report removed; kept for tests that still exercise funnel logic. */
 export const adoptionReportQuerySchema = z.object({
   from: isoDate,
   to: isoDate,
-  audience: z.enum(["leadership", "operator"]).default("leadership"),
-  format: z.enum(["html", "csv"]).default("html"),
   preview: z
     .string()
     .optional()

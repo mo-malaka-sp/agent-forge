@@ -34,6 +34,16 @@ function csvCell(value: string): string {
   return value;
 }
 
+export function operatorReportSlackSummary(report: OperatorAdoptionReport): string {
+  const t = report.totals;
+  return [
+    `SAF Test Drive operator report (${report.periodFrom} to ${report.periodTo})`,
+    `Accounts: ${t.accounts} · Implemented: ${t.implemented} · Activated (login days): ${t.activated}`,
+    `No snapshot: ${t.noSnapshot} · Tenant-only: ${t.onTenantOnly}`,
+    "Sign in to Forge and open the report link for per-sandbox detail (event days, sessions).",
+  ].join("\n");
+}
+
 export function renderOperatorReportCsv(report: OperatorAdoptionReport): string {
   const header = [
     "account_created",

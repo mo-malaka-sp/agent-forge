@@ -107,7 +107,6 @@ export function ReadonlyAccountPanel() {
     return `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, "0")}-01`;
   });
   const [reportTo, setReportTo] = useState(() => new Date().toISOString().slice(0, 10));
-  const [reportPreview, setReportPreview] = useState("");
   const [reportExcludedSandboxes, setReportExcludedSandboxes] = useState("");
   const [reportExcludedSaved, setReportExcludedSaved] = useState<string | null>(null);
   const [reportExcludedBusy, setReportExcludedBusy] = useState(false);
@@ -582,7 +581,7 @@ export function ReadonlyAccountPanel() {
         <div className="space-y-2 rounded-md border border-zinc-200 p-3 dark:border-zinc-800">
           <p className="text-xs font-medium text-zinc-800 dark:text-zinc-200">Adoption report (company-level)</p>
           <p className="text-xs text-zinc-600 dark:text-zinc-400">
-            Leadership rollup (allowlisted users) or operator view (any signed-in Forge user): per sandbox account.
+            Operator report (any signed-in Forge user): one row per sandbox account with login snapshot and ISC event activity.
             Excluded sandboxes below are hidden from the operator report only — accounts stay on the tenant.
           </p>
           <label className="block space-y-1 text-xs">
@@ -627,34 +626,13 @@ export function ReadonlyAccountPanel() {
                 className="block rounded-md border border-zinc-300 bg-transparent px-2 py-1 dark:border-zinc-700"
               />
             </label>
-            <label className="min-w-[12rem] flex-1 space-y-1">
-              <span className="text-zinc-500">Preview task IDs (optional)</span>
-              <input
-                value={reportPreview}
-                onChange={(event) => setReportPreview(event.target.value)}
-                placeholder="1234567890, 1234567891"
-                className="block w-full rounded-md border border-zinc-300 bg-transparent px-2 py-1 dark:border-zinc-700"
-              />
-            </label>
           </div>
           <div className="flex flex-wrap gap-2">
             <a
-              href={`/api/readonly-account/report?audience=operator&from=${encodeURIComponent(reportFrom)}&to=${encodeURIComponent(reportTo)}&format=html`}
-              className="rounded-md border border-zinc-300 px-3 py-1 text-xs font-medium dark:border-zinc-700"
+              href={`/api/readonly-account/report?from=${encodeURIComponent(reportFrom)}&to=${encodeURIComponent(reportTo)}`}
+              className="rounded-md border border-zinc-800 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-white dark:border-zinc-600 dark:bg-zinc-100 dark:text-zinc-900"
             >
-              Operator report (HTML)
-            </a>
-            <a
-              href={`/api/readonly-account/report?audience=operator&from=${encodeURIComponent(reportFrom)}&to=${encodeURIComponent(reportTo)}&format=csv`}
-              className="rounded-md border border-zinc-300 px-3 py-1 text-xs font-medium dark:border-zinc-700"
-            >
-              Operator CSV
-            </a>
-            <a
-              href={`/api/readonly-account/report?from=${encodeURIComponent(reportFrom)}&to=${encodeURIComponent(reportTo)}&format=html${reportPreview.trim() ? `&preview=${encodeURIComponent(reportPreview.trim())}` : ""}`}
-              className="rounded-md border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-500 dark:border-zinc-700"
-            >
-              Leadership HTML
+              Open report
             </a>
           </div>
         </div>
