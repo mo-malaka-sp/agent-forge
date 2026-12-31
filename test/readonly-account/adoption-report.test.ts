@@ -262,6 +262,45 @@ describe("operator adoption report", () => {
     assert.equal(internal?.requestType, "internal");
     assert.ok(internal?.flags.includes("no-snapshot"));
   });
+
+  it("reads sandbox accounts from Asana notes and marks on-tenant when the row name is unknown", () => {
+    const tasks = [
+      {
+        taskGid: "1000000000003",
+        cohortDate: "2026-12-12",
+        status: "Implemented",
+        notes: "Requester: Mo Malaka\nRequest For: Internal SailPoint employee\nSANDBOX_ACCOUNT: jolly.tiger1234\n",
+      },
+    ];
+    const tenant = new Map([["1000000000003", [{ accountId: "jolly.tiger1234" }]]]);
+    const fromNotes = buildOperatorAdoptionReport(tasks, [], [], tenant, {
+      from: "2026-12-01",
+      to: "2026-12-31",
+      reportDate: "2026-12-31",
+      doneStatus: "Implemented",
+      excludedTaskGids: [],
+    });
+    assert.equal(fromNotes.accounts.length, 1);
+    assert.equal(fromNotes.accounts[0]!.sandboxAccount, "jolly.tiger1234");
+    assert.equal(fromNotes.accounts[0]!.onTenant, true);
+    assert.equal(fromNotes.accounts[0]!.requester, "Mo Malaka");
+
+    const fromTenant = buildOperatorAdoptionReport(
+      [{ ...tasks[0]!, notes: "Request For: Internal SailPoint employee\n" }],
+      [],
+      [],
+      tenant,
+      {
+        from: "2026-12-01",
+        to: "2026-12-31",
+        reportDate: "2026-12-31",
+        doneStatus: "Implemented",
+        excludedTaskGids: [],
+      },
+    );
+    assert.equal(fromTenant.accounts[0]!.sandboxAccount, "jolly.tiger1234");
+    assert.equal(fromTenant.accounts[0]!.onTenant, true);
+  });
 });
 
 describe("report output leak check", () => {

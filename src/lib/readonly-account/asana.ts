@@ -767,6 +767,73 @@ export function customerEmailMapFromNotes(notes: string): Record<string, string>
   return map;
 }
 
+// Fulfillment and customer-email blocks list sandbox sign-in ids without loading expiry from Dynamo.
+export function sandboxAccountsFromNotes(notes: string): string[] {
+  const accounts = new Set<string>();
+  for (const match of notes.matchAll(/^\s*SANDBOX_ACCOUNT:\s*(\S+)/gim)) {
+    const id = match[1]?.trim();
+    if (id) {
+      accounts.add(id);
+    }
+  }
+  const start = notes.indexOf(CUSTOMER_EMAILS_START);
+  const end = start >= 0 ? notes.indexOf(CUSTOMER_EMAILS_END, start) : -1;
+  if (start >= 0 && end >= 0) {
+    for (const line of notes.slice(start + CUSTOMER_EMAILS_START.length, end).split("\n")) {
+      const match = line.match(/^\s*CUSTOMER_EMAIL:\s*\S+\s*\(SANDBOX_ACCOUNT:\s*([^)\s]+)\s*\)/);
+      const id = match?.[1]?.trim();
+      if (id) {
+        accounts.add(id);
+      }
+    }
+  }
+  return [...accounts];
+}
+
+export function asanaTaskFocusUrl(workspaceGid: string, projectGid: string, taskGid: string): string {
+  return `https://app.asana.com/1/${workspaceGid.trim()}/project/${projectGid.trim()}/task/${taskGid.trim()}?focus=true`;
+}
+
+async function workspaceGidForProject(
+  projectGid: string,
+  token: string,
+  fetchImpl: typeof fetch,
+): Promise<string> {
+  const response = await fetchImpl(
+    `${ASANA_API}/projects/${projectGid}?opt_fields=${encodeURIComponent("workspace.gid")}`,
+    { headers: { Authorization: `Bearer ${token}`, Accept: "application/json" } },
+  );
+  if (!response.ok) {
+    return "";
+  }
+  const body = (await response.json()) as { data?: { workspace?: { gid?: string } } };
+  return body.data?.workspace?.gid?.trim() ?? "";
+}
+
+// Workspace and project gids for operator report task links. Null when Asana is not reachable.
+export async function asanaReportLinkContext(
+  options: AsanaCallOptions = {},
+): Promise<{ workspaceGid: string; projectGid: string } | null> {
+  try {
+    const desk = options.desk ?? (await loadAsanaDesk());
+    const gap = deskGap(desk);
+    if (gap) {
+      return null;
+    }
+    const token = asanaAccessToken(options.token, desk);
+    const fetchImpl = options.fetchImpl ?? fetch;
+    const projectGid = await resolveProjectGid(token, fetchImpl, options.projectGid, desk);
+    const workspaceGid =
+      (process.env.ASANA_WORKSPACE_GID ?? "").trim() || (await workspaceGidForProject(projectGid, token, fetchImpl));
+    if (!projectGid || !workspaceGid) {
+      return null;
+    }
+    return { workspaceGid, projectGid };
+  } catch {
+    return null;
+  }
+}
+
 // Reads the customer name and the account emails from the Asana task, for the expiry prompt.
 export async function loadExpiryTaskContext(
   taskGid: string,

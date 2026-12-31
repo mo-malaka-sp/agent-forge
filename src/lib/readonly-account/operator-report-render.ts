@@ -1,3 +1,4 @@
+import { asanaTaskFocusUrl } from "@/lib/readonly-account/asana";
 import type { OperatorAdoptionReport } from "@/lib/readonly-account/operator-adoption-report";
 
 function escapeHtml(value: string): string {
@@ -33,9 +34,12 @@ export function renderOperatorReportCsv(report: OperatorAdoptionReport): string 
     "test",
     "flags",
     "on_tenant",
+    "requester",
+    "asana_task_url",
     "last_snapshot_at",
     "ended_at",
   ].join(",");
+  const links = report.asanaLinks;
   const lines = report.accounts.map((row) =>
     [
       row.taskGid,
@@ -51,6 +55,8 @@ export function renderOperatorReportCsv(report: OperatorAdoptionReport): string 
       row.test,
       csvCell(row.flags.join("|")),
       row.onTenant,
+      csvCell(row.requester),
+      links ? asanaTaskFocusUrl(links.workspaceGid, links.projectGid, row.taskGid) : row.taskGid,
       row.lastSnapshotAt ?? "",
       row.endedAt ?? "",
     ].join(","),
@@ -59,20 +65,25 @@ export function renderOperatorReportCsv(report: OperatorAdoptionReport): string 
 }
 
 export function renderOperatorReportHtml(report: OperatorAdoptionReport): string {
+  const links = report.asanaLinks;
   const rows = report.accounts
     .map((row) => {
       const badge = row.test ? '<span class="badge test">Test</span>' : "";
       const flags = row.flags.map((flag) => `<span class="badge">${escapeHtml(flag)}</span>`).join(" ");
+      const taskCell = links
+        ? `<a href="${escapeHtml(asanaTaskFocusUrl(links.workspaceGid, links.projectGid, row.taskGid))}" rel="noopener noreferrer">Open task</a>`
+        : `<span class="mono">${escapeHtml(row.taskGid)}</span>`;
       return `<tr>
         <td>${escapeHtml(row.sandboxAccount)}${badge}</td>
         <td>${escapeHtml(row.company)}</td>
         <td>${escapeHtml(row.requestType)}</td>
         <td>${escapeHtml(row.asanaStatus)}</td>
+        <td>${escapeHtml(row.requester)}</td>
         <td class="num">${row.loginDateCount}</td>
         <td>${escapeHtml(row.lastLoginDate ?? "—")}</td>
         <td>${row.passwordSet ? "yes" : "no"}</td>
         <td>${row.onTenant ? "yes" : "no"}</td>
-        <td class="mono">${escapeHtml(row.taskGid)}</td>
+        <td>${taskCell}</td>
         <td>${flags}</td>
       </tr>`;
     })
@@ -119,7 +130,6 @@ export function renderOperatorReportHtml(report: OperatorAdoptionReport): string
     <p>${escapeHtml(report.periodFrom)} → ${escapeHtml(report.periodTo)} · Report date ${escapeHtml(report.reportDate)}</p>
   </header>
   <main class="wrap">
-    <p class="note">One row per sandbox account. Customer contact emails and login codes from Asana are not shown. <strong>test</strong> = task on <code>READONLY_REPORT_EXCLUDED_TASK_GIDS</code>. Login dates need the snapshot job; tenant column uses TestDriveUsers.</p>
     <div class="tiles">
       <div class="tile"><div class="label">Accounts</div><div class="value">${t.accounts}</div></div>
       <div class="tile"><div class="label">Implemented</div><div class="value">${t.implemented}</div></div>
@@ -128,11 +138,11 @@ export function renderOperatorReportHtml(report: OperatorAdoptionReport): string
       <div class="tile"><div class="label">Tenant only</div><div class="value">${t.onTenantOnly}</div></div>
       <div class="tile"><div class="label">Test flagged</div><div class="value">${t.testAccounts}</div></div>
     </div>
-    <p class="note">Reconciliation: ${r.implementedWithoutSnapshot} implemented row(s) without snapshot · ${r.withoutExpiryRecord} implemented on tenant without AgentForge expiry record · ${r.tenantAccountsInPeriod} task(s) with tenant accounts in period.</p>
+    <p class="note">Reconciliation: ${r.implementedWithoutSnapshot} implemented row(s) without snapshot · ${r.withoutExpiryRecord} implemented on tenant without AgentForge expiry record · ${r.tenantAccountsInPeriod} task(s) with tenant accounts in period (${r.tenantAccountCount} account(s) on Test Drive source${r.tenantScanError ? ` · tenant scan failed: ${escapeHtml(r.tenantScanError)}` : ""}).</p>
     <div class="scroll">
       <table>
         <thead><tr>
-          <th>Sandbox account</th><th>Company</th><th>Type</th><th>Asana status</th>
+          <th>Sandbox account</th><th>Company</th><th>Type</th><th>Asana status</th><th>Requester</th>
           <th class="num">Login days</th><th>Last login</th><th>Password</th><th>On tenant</th><th>Task</th><th>Flags</th>
         </tr></thead>
         <tbody>${rows}</tbody>
