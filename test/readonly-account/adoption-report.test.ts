@@ -137,6 +137,54 @@ describe("login snapshot helpers", () => {
     );
   });
 
+  it("records login days from currentLoginTimestamp when lastLogin is unset", () => {
+    const record = mergeLoginRecord(null, {
+      taskGid: "1",
+      username: "jazzy.falcon3497",
+      identityId: "id",
+      tenant: "t",
+      extensionCount: 0,
+      authUser: { currentLoginTimestamp: Date.parse("2026-12-30T18:00:00.000Z") },
+      now: new Date("2026-12-31T12:00:00.000Z"),
+    });
+    assert.deepEqual(record.loginDates, ["2026-12-30"]);
+  });
+
+  it("re-queues same-day snapshot when no login day was recorded yet", () => {
+    const records: ExpiryRecord[] = [
+      {
+        taskGid: "1",
+        slackUserId: "U1",
+        createdAt: "2026-12-01T00:00:00.000Z",
+        accounts: [
+          {
+            account: "gentle.lemur4989",
+            signInName: "gentle.lemur4989",
+            identityId: "id-a",
+            expiresAt: "2027-01-01T00:00:00.000Z",
+          },
+        ],
+      },
+    ];
+    const logins: LoginRecord[] = [
+      {
+        taskGid: "1",
+        username: "gentle.lemur4989",
+        identityId: "id-a",
+        tenant: "t",
+        passwordSetAt: "2026-12-30",
+        loginDates: [],
+        lastCheckedAt: "2026-12-31T08:00:00.000Z",
+        extensionCount: 0,
+        endedAt: null,
+        endReason: null,
+      },
+    ];
+    const batch = selectSnapshotCandidates(records, logins, new Date("2026-12-31T15:00:00.000Z"));
+    assert.equal(batch.length, 1);
+    assert.equal(batch[0]!.account.signInName, "gentle.lemur4989");
+  });
+
   it("dedupes login dates on merge", () => {
     const first = mergeLoginRecord(null, {
       taskGid: "1",

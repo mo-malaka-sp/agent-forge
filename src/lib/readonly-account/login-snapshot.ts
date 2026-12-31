@@ -64,13 +64,16 @@ export function utcDateFromAuthField(value: unknown): string | null {
 type AuthUserFields = {
   lastPasswordChangeDate?: unknown;
   lastLoginTimestamp?: unknown;
+  currentLoginTimestamp?: unknown;
 };
 
 export function loginDatesFromAuthUser(authUser: AuthUserFields, existing: string[]): string[] {
   const dates = new Set(existing);
-  const fromLogin = utcDateFromAuthField(authUser.lastLoginTimestamp);
-  if (fromLogin) {
-    dates.add(fromLogin);
+  for (const field of [authUser.lastLoginTimestamp, authUser.currentLoginTimestamp]) {
+    const day = utcDateFromAuthField(field);
+    if (day) {
+      dates.add(day);
+    }
   }
   return [...dates].sort();
 }
@@ -198,8 +201,8 @@ export function selectSnapshotCandidates(
   limit = LOGIN_SNAPSHOT_BATCH_SIZE,
 ): SnapshotCandidate[] {
   const today = todayUtc(now);
-  const lastCheckedByKey = new Map(
-    loginRecords.map((record) => [loginRecordKey(record.taskGid, record.username), record.lastCheckedAt]),
+  const loginByKey = new Map(
+    loginRecords.map((record) => [loginRecordKey(record.taskGid, record.username), record]),
   );
   const queue: Array<SnapshotCandidate & { sortKey: string }> = [];
   for (const record of expiryRecords) {
@@ -213,8 +216,14 @@ export function selectSnapshotCandidates(
       }
       const username = accountUsername(account);
       const key = loginRecordKey(record.taskGid, username);
-      const lastChecked = lastCheckedByKey.get(key);
-      if (lastChecked && lastChecked.slice(0, 10) === today) {
+      const existing = loginByKey.get(key);
+      const lastChecked = existing?.lastCheckedAt;
+      // Polled earlier today but login may have happened later; keep polling until we record a login day.
+      if (
+        lastChecked &&
+        lastChecked.slice(0, 10) === today &&
+        (existing?.loginDates.length ?? 0) > 0
+      ) {
         continue;
       }
       queue.push({

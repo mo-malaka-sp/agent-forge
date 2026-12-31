@@ -1249,10 +1249,16 @@ export async function isAuthUserActivated(
     lastPasswordChangeDate?: unknown;
     lastLoginTimestamp?: unknown;
   };
-  return Boolean(
-    (typeof authUser.lastPasswordChangeDate === "string" && authUser.lastPasswordChangeDate) ||
-      (typeof authUser.lastLoginTimestamp === "string" && authUser.lastLoginTimestamp),
-  );
+  const hasPassword =
+    typeof authUser.lastPasswordChangeDate === "string" && Boolean(authUser.lastPasswordChangeDate.trim());
+  const hasLogin =
+    Boolean(authUser.lastLoginTimestamp) &&
+    (typeof authUser.lastLoginTimestamp === "string" || typeof authUser.lastLoginTimestamp === "number");
+  const current = authUser as { currentLoginTimestamp?: unknown };
+  const hasCurrentLogin =
+    Boolean(current.currentLoginTimestamp) &&
+    (typeof current.currentLoginTimestamp === "string" || typeof current.currentLoginTimestamp === "number");
+  return hasPassword || hasLogin || hasCurrentLogin;
 }
 
 // What Reset OTP needs to decide: when the current code was issued, and whether the customer has
