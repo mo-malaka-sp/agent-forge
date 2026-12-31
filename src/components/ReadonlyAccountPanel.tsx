@@ -544,8 +544,8 @@ export function ReadonlyAccountPanel() {
         <div className="space-y-2 rounded-md border border-zinc-200 p-3 dark:border-zinc-800">
           <p className="text-xs font-medium text-zinc-800 dark:text-zinc-200">Adoption report (company-level)</p>
           <p className="text-xs text-zinc-600 dark:text-zinc-400">
-            On-demand summary for leadership. Opens a signed-in HTML report; optional comma-separated test task IDs
-            are labelled as preview only.
+            Leadership rollup (allowlisted users) or operator view (any Forge login): per sandbox account, internal
+            tests included; tasks on READONLY_REPORT_EXCLUDED_TASK_GIDS show a Test badge.
           </p>
           <div className="flex flex-wrap gap-2 text-xs">
             <label className="space-y-1">
@@ -578,16 +578,22 @@ export function ReadonlyAccountPanel() {
           </div>
           <div className="flex flex-wrap gap-2">
             <a
-              href={`/api/readonly-account/report?from=${encodeURIComponent(reportFrom)}&to=${encodeURIComponent(reportTo)}&format=html${reportPreview.trim() ? `&preview=${encodeURIComponent(reportPreview.trim())}` : ""}`}
+              href={`/api/readonly-account/report?audience=operator&from=${encodeURIComponent(reportFrom)}&to=${encodeURIComponent(reportTo)}&format=html`}
               className="rounded-md border border-zinc-300 px-3 py-1 text-xs font-medium dark:border-zinc-700"
             >
-              Run now (HTML)
+              Operator report (HTML)
             </a>
             <a
-              href={`/api/readonly-account/report?from=${encodeURIComponent(reportFrom)}&to=${encodeURIComponent(reportTo)}&format=csv${reportPreview.trim() ? `&preview=${encodeURIComponent(reportPreview.trim())}` : ""}`}
+              href={`/api/readonly-account/report?audience=operator&from=${encodeURIComponent(reportFrom)}&to=${encodeURIComponent(reportTo)}&format=csv`}
               className="rounded-md border border-zinc-300 px-3 py-1 text-xs font-medium dark:border-zinc-700"
             >
-              Download CSV
+              Operator CSV
+            </a>
+            <a
+              href={`/api/readonly-account/report?from=${encodeURIComponent(reportFrom)}&to=${encodeURIComponent(reportTo)}&format=html${reportPreview.trim() ? `&preview=${encodeURIComponent(reportPreview.trim())}` : ""}`}
+              className="rounded-md border border-zinc-300 px-3 py-1 text-xs font-medium text-zinc-500 dark:border-zinc-700"
+            >
+              Leadership HTML
             </a>
           </div>
         </div>

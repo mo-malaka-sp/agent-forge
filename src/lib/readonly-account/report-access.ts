@@ -18,3 +18,8 @@ export function canViewAdoptionReport(sessionUsername: string | null, env: NodeJ
   }
   return reportUsernames(env).includes(sessionUsername);
 }
+
+/** Operator report: any signed-in AgentForge user. */
+export function canViewOperatorReport(sessionUsername: string | null): boolean {
+  return Boolean(sessionUsername);
+}

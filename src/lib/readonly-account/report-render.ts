@@ -38,8 +38,11 @@ export function renderAdoptionReportHtml(report: AdoptionReportResult): string {
 
   const coverage =
     report.coverage.loginRecordsActive > 0
-      ? Math.round(
-          (report.coverage.loginRecordsCheckedLast48h / report.coverage.loginRecordsActive) * 100,
+      ? Math.min(
+          100,
+          Math.round(
+            (report.coverage.loginRecordsCheckedLast48h / report.coverage.loginRecordsActive) * 100,
+          ),
         )
       : 0;
 
@@ -60,7 +63,7 @@ export function renderAdoptionReportHtml(report: AdoptionReportResult): string {
   <h1>SAF Test Drive adoption report</h1>
   <p class="muted">Report date: ${escapeHtml(report.reportDate)} · Period: ${escapeHtml(report.periodFrom)} to ${escapeHtml(report.periodTo)}</p>
   <p class="muted">Returned logins are a minimum (at most one SailPoint check per day). Activation unknown means no login snapshot before deprovision.</p>
-  <p><strong>Coverage:</strong> ${coverage}% of active login records checked in the last 48 hours.</p>
+  <p><strong>Coverage:</strong> ${coverage}% of active login records checked in the last 48 hours (${report.coverage.cohortTasksWithLoginRecord} of ${report.coverage.cohortTasks} tasks in this period have a snapshot row).</p>
   <h2>Totals</h2>
   <ul>
     <li>Companies requested: ${report.totals.companiesRequested}</li>

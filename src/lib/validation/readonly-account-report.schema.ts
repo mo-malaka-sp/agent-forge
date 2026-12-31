@@ -5,6 +5,7 @@ const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
 export const adoptionReportQuerySchema = z.object({
   from: isoDate,
   to: isoDate,
+  audience: z.enum(["leadership", "operator"]).default("leadership"),
   format: z.enum(["html", "csv"]).default("html"),
   preview: z
     .string()

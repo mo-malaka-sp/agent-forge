@@ -50,6 +50,17 @@ export function utcDateFromTimestamp(raw: string): string | null {
   return null;
 }
 
+// SailPoint has returned epoch milliseconds and ISO strings in the wild; accept both.
+export function utcDateFromAuthField(value: unknown): string | null {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    return new Date(value).toISOString().slice(0, 10);
+  }
+  if (typeof value === "string" && value.trim()) {
+    return utcDateFromTimestamp(value);
+  }
+  return null;
+}
+
 type AuthUserFields = {
   lastPasswordChangeDate?: unknown;
   lastLoginTimestamp?: unknown;
@@ -57,10 +68,7 @@ type AuthUserFields = {
 
 export function loginDatesFromAuthUser(authUser: AuthUserFields, existing: string[]): string[] {
   const dates = new Set(existing);
-  const fromLogin =
-    typeof authUser.lastLoginTimestamp === "string"
-      ? utcDateFromTimestamp(authUser.lastLoginTimestamp)
-      : null;
+  const fromLogin = utcDateFromAuthField(authUser.lastLoginTimestamp);
   if (fromLogin) {
     dates.add(fromLogin);
   }
@@ -107,9 +115,10 @@ export function mergeLoginRecord(
     now: Date;
   },
 ): LoginRecord {
+  const passwordRaw = input.authUser?.lastPasswordChangeDate;
   const passwordSetAt =
-    input.authUser && typeof input.authUser.lastPasswordChangeDate === "string"
-      ? input.authUser.lastPasswordChangeDate.trim() || null
+    passwordRaw !== undefined && passwordRaw !== null && String(passwordRaw).trim()
+      ? String(passwordRaw).trim()
       : (existing?.passwordSetAt ?? null);
   const loginDates = input.authUser
     ? loginDatesFromAuthUser(input.authUser, existing?.loginDates ?? [])

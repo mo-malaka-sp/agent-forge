@@ -74,6 +74,8 @@ export type AdoptionReportResult = {
   coverage: {
     loginRecordsCheckedLast48h: number;
     loginRecordsActive: number;
+    cohortTasks: number;
+    cohortTasksWithLoginRecord: number;
     returnedIsMinimum: boolean;
   };
   previewTaskGids: string[];
@@ -190,13 +192,17 @@ export function buildAdoptionReport(
   let checkedLast48h = 0;
   let activeLoginRecords = 0;
   for (const record of logins) {
-    if (!record.endedAt) {
-      activeLoginRecords += 1;
+    if (record.endedAt) {
+      continue;
     }
+    activeLoginRecords += 1;
     if (now.getTime() - Date.parse(record.lastCheckedAt) <= coverageWindowMs) {
       checkedLast48h += 1;
     }
   }
+  const cohortTasksWithLoginRecord = cohortTasks.filter((task) =>
+    logins.some((record) => record.taskGid === task.taskGid),
+  ).length;
 
   for (const [companyKey, group] of byCompany) {
     const displayName =
@@ -290,6 +296,8 @@ export function buildAdoptionReport(
     coverage: {
       loginRecordsCheckedLast48h: checkedLast48h,
       loginRecordsActive: activeLoginRecords,
+      cohortTasks: cohortTasks.length,
+      cohortTasksWithLoginRecord,
       returnedIsMinimum: true,
     },
     previewTaskGids: [...preview],

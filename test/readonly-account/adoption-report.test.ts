@@ -18,8 +18,10 @@ import {
   mergeLoginRecord,
   selectSnapshotCandidates,
   LOGIN_SNAPSHOT_BATCH_SIZE,
+  utcDateFromAuthField,
   utcDateFromTimestamp,
 } from "@/lib/readonly-account/login-snapshot";
+import { buildOperatorAdoptionReport } from "@/lib/readonly-account/operator-adoption-report";
 import type { ExpiryRecord } from "@/lib/readonly-account/expiry";
 import { createFileStore } from "@/lib/saf-poc/storage";
 
@@ -129,6 +131,10 @@ describe("login snapshot helpers", () => {
   it("parses ISO and epoch timestamps to UTC dates", () => {
     assert.equal(utcDateFromTimestamp("2026-12-03T15:04:05.000Z"), "2026-12-03");
     assert.equal(utcDateFromTimestamp("2026-12-03"), "2026-12-03");
+    assert.equal(
+      utcDateFromAuthField(Date.parse("2026-12-03T15:04:05.000Z")),
+      "2026-12-03",
+    );
   });
 
   it("dedupes login dates on merge", () => {
@@ -214,6 +220,47 @@ describe("login snapshot helpers", () => {
     assert.equal(ok, "written");
     const saved = await store.get<LoginRecord>(key);
     assert.deepEqual(saved?.loginDates, ["2026-12-01", "2026-12-02"]);
+  });
+});
+
+describe("operator adoption report", () => {
+  it("includes internal tasks and marks excluded tasks as test", () => {
+    const tasks = [
+      {
+        taskGid: "1000000000001",
+        cohortDate: "2026-12-10",
+        status: "Implemented",
+        notes: "Request For: Internal SailPoint employee\nProspect/Customer: Customer012\n",
+      },
+      {
+        taskGid: "1000000000002",
+        cohortDate: "2026-12-11",
+        status: "Implemented",
+        notes: customerNotes("Pfizer", "a@example.com"),
+      },
+    ];
+    const expiry: import("@/lib/readonly-account/expiry").ExpiryRecord[] = [
+      {
+        taskGid: "1000000000001",
+        slackUserId: "U1",
+        createdAt: "2026-12-10T00:00:00.000Z",
+        accounts: [
+          { account: "merry.llama7422", signInName: "merry.llama7422", identityId: "id-1", expiresAt: "2027-01-01T00:00:00.000Z" },
+        ],
+      },
+    ];
+    const report = buildOperatorAdoptionReport(tasks, expiry, [], new Map([["1000000000001", [{ accountId: "merry.llama7422" }]]]), {
+      from: "2026-12-01",
+      to: "2026-12-31",
+      reportDate: "2026-12-31",
+      doneStatus: "Implemented",
+      excludedTaskGids: ["1000000000001"],
+    });
+    assert.equal(report.accounts.length, 2);
+    const internal = report.accounts.find((row) => row.sandboxAccount === "merry.llama7422");
+    assert.equal(internal?.test, true);
+    assert.equal(internal?.requestType, "internal");
+    assert.ok(internal?.flags.includes("no-snapshot"));
   });
 });
 
