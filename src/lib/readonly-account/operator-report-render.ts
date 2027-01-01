@@ -1,9 +1,6 @@
 import { asanaTaskFocusUrl } from "@/lib/readonly-account/asana";
 import type { OperatorAccountRow, OperatorAdoptionReport } from "@/lib/readonly-account/operator-adoption-report";
-import {
-  formatLastSeenDisplay,
-  sanitizeLoginDay,
-} from "@/lib/readonly-account/operator-report-display";
+import { formatLastSeenDisplay } from "@/lib/readonly-account/operator-report-display";
 import { slackMemberProfileUrl } from "@/lib/readonly-account/slack-dm";
 
 function escapeHtml(value: string): string {
@@ -42,8 +39,8 @@ export function operatorReportSlackSummary(report: OperatorAdoptionReport): stri
   const t = report.totals;
   return [
     `SAF Test Drive operator report (${report.periodFrom} to ${report.periodTo})`,
-    `Accounts: ${t.accounts} · Implemented: ${t.implemented} · Activated (login days): ${t.activated}`,
-    `No snapshot: ${t.noSnapshot} · Tenant-only: ${t.onTenantOnly}`,
+    `Accounts: ${t.accounts} · Activated (ISC): ${t.activated}`,
+    `Unclassified type: ${report.reconciliation.unknownTypeAccounts} · No snapshot: ${t.noSnapshot}`,
     "Sign in to Forge and open the report link for per TestDrive account detail (event days, sessions).",
   ].join("\n");
 }
@@ -119,8 +116,6 @@ export function renderOperatorReportTableHtml(report: OperatorAdoptionReport): s
         <td>${escapeHtml(row.requestType)}</td>
         <td>${escapeHtml(row.asanaStatus)}</td>
         <td>${renderRequesterHtml(row, report.slackWorkspaceHost)}</td>
-        <td class="num">${row.loginDateCount}</td>
-        <td>${escapeHtml(sanitizeLoginDay(row.lastLoginDate) ?? "—")}</td>
         <td class="col-date" title="Latest login from auth-user snapshot or ISC events">${escapeHtml(formatLastSeenDisplay(row.lastSeenAt))}</td>
         <td class="num" title="Distinct UTC days with AUTH login-like events (ISC search)">${row.eventActiveDays === null ? "—" : row.eventActiveDays}</td>
         <td class="num" title="Login-like AUTH events in report period">${row.loginEventCount === null ? "—" : row.loginEventCount}</td>
@@ -176,17 +171,16 @@ export function renderOperatorReportTableHtml(report: OperatorAdoptionReport): s
   <main class="wrap">
     <div class="tiles">
       <div class="tile"><div class="label">Accounts</div><div class="value">${t.accounts}</div></div>
-      <div class="tile"><div class="label">Implemented</div><div class="value">${t.implemented}</div></div>
-      <div class="tile"><div class="label">Activated</div><div class="value">${t.activated}</div></div>
+      <div class="tile"><div class="label">Activated (ISC)</div><div class="value">${t.activated}</div></div>
+      <div class="tile"><div class="label">Unclassified type</div><div class="value">${r.unknownTypeAccounts}</div></div>
       <div class="tile"><div class="label">No snapshot</div><div class="value">${t.noSnapshot}</div></div>
-      <div class="tile"><div class="label">Tenant only</div><div class="value">${t.onTenantOnly}</div></div>
     </div>
     <p class="note">${r.implementedWithoutSnapshot} implemented without login snapshot · ${r.tenantAccountCount} on TestDriveUsers source · ${r.loginSnapshotRecords} login records in store · <strong>Event days / Logins / Sessions</strong> come from ISC Search (<code>type:AUTH</code>, login-like, 30‑min session gap) for up to 30 TestDrive accounts per report load${r.excludedSandboxRows > 0 ? ` · ${r.excludedSandboxRows} row(s) hidden by exclude list` : ""}${r.tenantScanError ? ` · tenant scan: ${escapeHtml(r.tenantScanError)}` : ""}</p>
     <div class="scroll">
       <table>
         <thead><tr>
           <th class="col-date">Created</th><th>TestDrive account</th><th>Company</th><th title="Request For: internal, customer, partner">Type</th><th>Asana status</th><th>Requester</th>
-          <th class="num" title="UTC days from auth-user snapshot">Login days</th><th>Last login day</th><th>Last seen</th><th class="num" title="From ISC AUTH events">Event days</th><th class="num">Logins</th><th class="num">Sessions</th><th title="Set own password (snapshot)">Password</th><th>On tenant</th><th>Task</th><th>Flags</th>
+          <th>Last seen</th><th class="num" title="From ISC AUTH events">Event days</th><th class="num">Logins</th><th class="num">Sessions</th><th title="Set own password (snapshot)">Password</th><th>On tenant</th><th>Task</th><th>Flags</th>
         </tr></thead>
         <tbody>${rows}</tbody>
       </table>

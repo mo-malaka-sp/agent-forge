@@ -5,7 +5,7 @@ import { buildOperatorReportPayload } from "@/lib/readonly-account/operator-repo
 import type { OperatorAdoptionReport } from "@/lib/readonly-account/operator-adoption-report";
 
 describe("operator report payload", () => {
-  it("maps rows and login share by type", () => {
+  it("maps external leadership summary and activation by type", () => {
     const report: OperatorAdoptionReport = {
       reportDate: "2026-12-31",
       periodFrom: "2026-12-01",
@@ -14,7 +14,7 @@ describe("operator report payload", () => {
         accounts: 2,
         implemented: 2,
         activated: 1,
-        noSnapshot: 0,
+        noSnapshot: 1,
         onTenantOnly: 0,
       },
       reconciliation: {
@@ -25,6 +25,7 @@ describe("operator report payload", () => {
         withoutExpiryRecord: 0,
         implementedWithoutSnapshot: 0,
         excludedSandboxRows: 0,
+        unknownTypeAccounts: 0,
       },
       asanaLinks: null,
       slackWorkspaceHost: "example.slack.com",
@@ -83,14 +84,12 @@ describe("operator report payload", () => {
     };
     const payload = buildOperatorReportPayload(report);
     assert.equal(payload.users.length, 2);
-    assert.equal(payload.summary.total_login_events, 5);
-    assert.equal(payload.users[0]!.testdrive_account, "happy.falcon");
-    assert.equal(payload.users[0]!.asana_status, "Implemented");
-    assert.equal(payload.users[0]!.user_type, "customer");
-    assert.equal(payload.users[1]!.user_type, "internal");
+    assert.equal(payload.users[0]!.activated, true);
     assert.equal(payload.users[1]!.idle, true);
-    const customer = payload.summary.by_user_type.find((row) => row.type === "customer");
-    assert.equal(customer?.login_events, 5);
-    assert.equal(customer?.share_pct, 100);
+    assert.equal(payload.summary.external.accounts, 1);
+    assert.equal(payload.summary.external.activated, 1);
+    assert.equal(payload.summary.internal.accounts, 1);
+    const customer = payload.summary.activation_by_type.find((row) => row.type === "customer");
+    assert.equal(customer?.rate_pct, 100);
   });
 });

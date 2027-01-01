@@ -472,7 +472,24 @@ describe("operator adoption report", () => {
         endReason: null,
       },
     ];
-    const report = buildOperatorAdoptionReport(tasks, [], logins, new Map(), [], {
+    const activities = [
+      {
+        taskGid: "1111111111111",
+        username: "daring.badger2964",
+        identityId: "id-1",
+        periodFrom: "2026-12-01",
+        periodTo: "2026-12-31",
+        loginEventCount: 2,
+        authEventCount: 2,
+        sessionCount: 1,
+        distinctActiveDays: 1,
+        lastSeenAt: "2026-12-30T20:00:00.000Z",
+        firstSeenAt: "2026-12-30T12:00:00.000Z",
+        areaCounts: {},
+        collectedAt: "2026-12-31T00:00:00.000Z",
+      },
+    ];
+    const report = buildOperatorAdoptionReport(tasks, [], logins, new Map(), activities, {
       from: "2026-12-01",
       to: "2026-12-31",
       reportDate: "2026-12-31",

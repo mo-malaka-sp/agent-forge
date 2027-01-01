@@ -10,6 +10,7 @@ import {
   MNDA_NOT_SIGNED_REASON,
   requestTypeFromNotes,
   TOO_MANY_EMAILS_REASON,
+  type TestDriveRequestType,
 } from "@/lib/readonly-account/asana";
 import type { LoginEndReason, LoginRecord } from "@/lib/readonly-account/login-snapshot";
 
@@ -24,6 +25,8 @@ export type AdoptionReportTask = {
   submitterName?: string;
   /** Sandbox account custom field (desk label) when fulfillment notes are absent. */
   sandboxFromField?: string;
+  /** Parsed from notes or Request For custom field when the task was listed. */
+  requestType?: TestDriveRequestType | null;
 };
 
 export type AdoptionReportOptions = {

@@ -307,30 +307,33 @@ export async function buildOperatorReportFromSources(
     asanaReportLinkContext({ desk }),
     loadReportSandboxExclusions(store),
   ]);
+  const now = input.now ?? new Date();
+  const reportDate = input.reportDate ?? now.toISOString().slice(0, 10);
+  const to = input.to > reportDate ? reportDate : input.to;
+  const from = input.from > to ? to : input.from;
   let logins = await loadLoginRecords(store);
   logins = await reconcileLoginsForOperatorReport(store, {
     tasks,
     expiryRecords,
     logins,
-    from: input.from,
-    to: input.to,
+    from,
+    to,
     doneStatus: desk.doneStatus,
   });
   const activities = await collectActivityForOperatorReport(store, {
     tasks,
     expiryRecords,
     logins,
-    from: input.from,
-    to: input.to,
+    from,
+    to,
     doneStatus: desk.doneStatus,
   });
   const excludedSandboxes = new Set(exclusions.sandboxes);
   const slackDisplayNames = await slackDisplayNamesForTasks(tasks, expiryRecords);
-  const now = input.now ?? new Date();
   return buildOperatorAdoptionReport(tasks, expiryRecords, logins, tenantScan.byTask, activities, {
-    from: input.from,
-    to: input.to,
-    reportDate: input.reportDate ?? now.toISOString().slice(0, 10),
+    from,
+    to,
+    reportDate,
     doneStatus: desk.doneStatus,
     excludedSandboxes,
     now,

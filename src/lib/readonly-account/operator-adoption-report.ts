@@ -6,6 +6,7 @@ import {
   slackUserIdFromTask,
   type TestDriveRequestType,
 } from "@/lib/readonly-account/asana";
+import { accountActivated } from "@/lib/readonly-account/operator-report-activation";
 import type { AdoptionReportTask } from "@/lib/readonly-account/adoption-report";
 import { EXPIRY_PREFIX, type ExpiryAccount, type ExpiryRecord } from "@/lib/readonly-account/expiry";
 import type { IdentityActivityRecord } from "@/lib/readonly-account/identity-activity";
@@ -73,6 +74,7 @@ export type OperatorAdoptionReport = {
     withoutExpiryRecord: number;
     implementedWithoutSnapshot: number;
     excludedSandboxRows: number;
+    unknownTypeAccounts: number;
   };
   asanaLinks: OperatorAsanaLinks | null;
   slackWorkspaceHost: string;
@@ -246,7 +248,8 @@ export function buildOperatorAdoptionReport(
     const key = accountKey(task.taskGid, sandboxAccount);
     const login = loginFor(logins, task.taskGid, sandboxAccount);
     const implemented = task.status.trim().toLowerCase() === done;
-    const requestType = requestTypeFromNotes(task.notes) ?? "unknown";
+    const requestType: TestDriveRequestType | "unknown" =
+      task.requestType ?? requestTypeFromNotes(task.notes) ?? "unknown";
     const company = customerNameFromNotes(task.notes) || "—";
     const sandboxKey = loginUsernameKey(sandboxAccount);
     const taskTenant = tenantByTask.get(task.taskGid) ?? [];
@@ -256,14 +259,17 @@ export function buildOperatorAdoptionReport(
       (sandboxAccount === "(unknown account)" && taskTenant.length > 0);
     const passwordSet = Boolean(login?.passwordSetAt);
     const loginDates = filterSaneLoginDates(login?.loginDates ?? []);
-    const activated = loginDates.length > 0;
+    const activity = activityFor(activities, task.taskGid, sandboxAccount, options.from, options.to);
+    const activated = accountActivated({
+      eventActiveDays: activity?.distinctActiveDays ?? null,
+      loginEventCount: activity?.loginEventCount ?? null,
+    });
     const expiry = expiryByTask.get(task.taskGid);
     const expiryAccount = expiry?.accounts.find(
       (entry) =>
         entry.account.toLowerCase() === sandboxAccount.toLowerCase() ||
         entry.signInName.toLowerCase() === sandboxAccount.toLowerCase(),
     );
-    const activity = activityFor(activities, task.taskGid, sandboxAccount, options.from, options.to);
     rows.set(key, {
       taskGid: task.taskGid,
       cohortDate: task.cohortDate,
@@ -359,7 +365,9 @@ export function buildOperatorAdoptionReport(
     totals: {
       accounts: accounts.length,
       implemented: accounts.filter((row) => row.asanaStatus.trim().toLowerCase() === done).length,
-      activated: accounts.filter((row) => row.flags.includes("activated")).length,
+      activated: accounts.filter((row) =>
+        accountActivated({ eventActiveDays: row.eventActiveDays, loginEventCount: row.loginEventCount }),
+      ).length,
       noSnapshot: accounts.filter((row) => row.flags.includes("no-snapshot")).length,
       onTenantOnly: accounts.filter((row) => row.flags.includes("tenant-only")).length,
     },
@@ -374,6 +382,7 @@ export function buildOperatorAdoptionReport(
       withoutExpiryRecord,
       implementedWithoutSnapshot,
       excludedSandboxRows: excludedFromReport,
+      unknownTypeAccounts: accounts.filter((row) => row.requestType === "unknown").length,
     },
     asanaLinks: options.asanaLinks ?? null,
     slackWorkspaceHost: options.slackWorkspaceHost ?? "sailpoint.slack.com",

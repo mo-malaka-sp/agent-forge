@@ -41,6 +41,9 @@ h1 { font-size: 32px; font-weight: 700; margin: 8px 0 8px; line-height: 1.1; }
 .tile { background: var(--soft); border-top: 3px solid var(--accent); border-radius: 8px; padding: 12px 16px; }
 .tile .label { font-size: 10px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); font-weight: 700; }
 .tile .value { font-size: 24px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
+.tile .sub { font-size: 11px; color: var(--muted); margin-top: 6px; line-height: 1.35; }
+.intline { text-align: center; font-size: 13px; color: var(--muted); margin: -8px 0 20px; }
+.intline b { color: var(--text); font-weight: 600; }
 .sec { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; margin-bottom: 20px; }
 .sh { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
 .kick { font-size: 10px; letter-spacing: .9px; text-transform: uppercase; color: var(--pink); font-weight: 700; }
@@ -81,10 +84,11 @@ a { color: var(--cobalt); }
   <section class="hero">
     <div class="box" id="legendBox"></div>
     <div class="tiles" id="tiles"></div>
+    <p class="intline" id="internalLine"></p>
   </section>
   <section class="sec" id="shareSec">
     <div class="sh">
-      <div><div class="kick">Utilization</div><h3>Share of login events</h3></div>
+      <div><div class="kick">Adoption</div><h3>Activation rate by type</h3></div>
     </div>
     <div class="stack" id="stack"></div>
   </section>
@@ -136,33 +140,46 @@ function renderHeader() {
   document.getElementById("tsub").innerHTML = "ISC tenant <b>activity</b> by TestDrive account · " + esc(R.time_range.from) + " → " + esc(R.time_range.to);
   document.getElementById("pills").innerHTML = [
     "<span class=\\"pill\\">Report " + esc(R.report_date) + "</span>",
-    "<span class=\\"pill\\">" + R.summary.accounts + " accounts</span>",
+    "<span class=\\"pill\\">" + R.summary.accounts + " accounts in period</span>",
+    R.summary.unknown_type_accounts > 0
+      ? "<span class=\\"pill\\">" + R.summary.unknown_type_accounts + " unclassified</span>"
+      : "",
   ].join("");
   document.getElementById("legendBox").textContent = R.legend;
   document.getElementById("recon").textContent = R.reconciliation_note;
 }
+function fmtDelta(n) {
+  if (n === 0) return "no change vs prior week";
+  return (n > 0 ? "+" : "") + n + " vs prior week";
+}
 function renderTiles() {
-  const s = R.summary;
+  const e = R.summary.external;
+  const extSub = e.customer + " customer · " + e.partner + " partner";
+  const actSub = e.activated + " of " + e.accounts + " (" + e.activation_pct + "%)";
+  const retSub = "2+ event days in period";
+  const wkSub = e.active_last_7 + " · " + fmtDelta(e.active_last_7_delta);
+  const expSub = "expire within 7 days, no login";
   const tiles = [
-    ["Accounts", s.accounts],
-    ["Implemented", s.implemented],
-    ["Activated", s.activated],
-    ["With logins", s.with_login_events],
-    ["ISC logins", s.total_login_events],
-    ["Session buckets", s.total_sessions],
-    ["No snapshot", s.no_snapshot],
+    ["External accounts", e.accounts, extSub],
+    ["External activation", actSub, "ISC AUTH in period"],
+    ["Returning", e.returning, retSub],
+    ["Active last 7 days", e.active_last_7, wkSub],
+    ["Expiring unused", e.expiring_unused, expSub],
   ];
-  document.getElementById("tiles").innerHTML = tiles.map(([label, value]) =>
-    "<div class=\\"tile\\"><div class=\\"label\\">" + esc(label) + "</div><div class=\\"value\\">" + value + "</div></div>"
+  document.getElementById("tiles").innerHTML = tiles.map(([label, value, sub]) =>
+    "<div class=\\"tile\\"><div class=\\"label\\">" + esc(label) + "</div><div class=\\"value\\">" + esc(String(value)) + "</div><div class=\\"sub\\">" + esc(sub) + "</div></div>"
   ).join("");
+  const i = R.summary.internal;
+  document.getElementById("internalLine").innerHTML =
+    "Internal use: <b>" + i.activated + " of " + i.accounts + " accounts logged in (" + i.activation_pct + "%)</b>";
 }
 function renderShare() {
-  const max = Math.max(1, ...R.summary.by_user_type.map((x) => x.login_events));
-  document.getElementById("stack").innerHTML = R.summary.by_user_type.map((row) => {
-    const pct = Math.round((row.login_events / max) * 100);
+  const rows = R.summary.activation_by_type.filter((row) => row.type !== "unknown");
+  document.getElementById("stack").innerHTML = rows.map((row) => {
+    const pct = row.rate_pct;
     const col = TYPE_COLOR[String(row.type).toLowerCase()] || "var(--accent)";
-    return "<div class=\\"srow\\"><span>" + esc(row.type) + " · " + row.users + "</span><div class=\\"sbar\\"><i style=\\"width:" + pct + "%;background:" + col + "\\"></i></div><span class=\\"num\\">" + row.login_events + "</span></div>";
-  }).join("") || "<p class=\\"muted\\">No login events in range.</p>";
+    return "<div class=\\"srow\\"><span>" + esc(row.type) + " · " + row.activated + "/" + row.accounts + "</span><div class=\\"sbar\\"><i style=\\"width:" + pct + "%;background:" + col + "\\"></i></div><span class=\\"num\\">" + pct + "%</span></div>";
+  }).join("") || "<p class=\\"muted\\">No classified accounts.</p>";
 }
 const COLS = [
   { k: "account_created", label: "Created", num: false, date: true },
@@ -171,8 +188,6 @@ const COLS = [
   { k: "user_type", label: "Type", num: false, title: "Request For: internal, customer, partner" },
   { k: "asana_status", label: "Asana status", num: false },
   { k: "requester", label: "Requester", num: false },
-  { k: "login_days", label: "Login days", num: true, title: "Distinct UTC days from auth-user snapshot" },
-  { k: "last_login_day", label: "Last login day", num: false, date: true, title: "Latest snapshot login day (UTC date only)" },
   { k: "last_seen", label: "Last seen", num: false, date: true, title: "Latest login timestamp from ISC events or auth snapshot" },
   { k: "event_days", label: "Event days", num: true, title: "Distinct UTC days with AUTH login-like events" },
   { k: "login_events", label: "Logins", num: true, title: "Login-like AUTH events in report period" },
@@ -182,7 +197,6 @@ const COLS = [
 ];
 function cellValue(u, k) {
   if (k === "last_seen") return esc(u.last_seen_display || "—");
-  if (k === "last_login_day") return u.last_login_day ? esc(u.last_login_day) : "—";
   if (k === "password_set") return u.password_set ? "yes" : "no";
   if (k === "on_tenant") return u.on_tenant ? "yes" : "no";
   if (k === "login_events" || k === "session_count" || k === "event_days") return u[k] == null ? "—" : u[k];
@@ -235,11 +249,11 @@ document.getElementById("thead").addEventListener("click", (e) => {
   renderTable();
 });
 document.getElementById("csv").addEventListener("click", () => {
-  const cols = ["account_created","testdrive_account","company","user_type","asana_status","requester","login_days","last_login_day","last_seen","event_days","login_events","session_count","password_set","on_tenant","flags","task_gid"];
+  const cols = ["account_created","testdrive_account","company","user_type","asana_status","requester","last_seen","event_days","login_events","session_count","password_set","on_tenant","activated","flags","task_gid"];
   const lines = [cols.join(",")];
   for (const u of visibleUsers()) {
     lines.push(cols.map((c) => {
-      let v = c === "flags" ? (u.flags || []).join("|") : c === "password_set" ? (u.password_set ? "yes" : "no") : c === "on_tenant" ? (u.on_tenant ? "yes" : "no") : (u[c] ?? "");
+      let v = c === "flags" ? (u.flags || []).join("|") : c === "password_set" ? (u.password_set ? "yes" : "no") : c === "on_tenant" ? (u.on_tenant ? "yes" : "no") : c === "activated" ? (u.activated ? "yes" : "no") : c === "last_seen" ? (u.last_seen ?? "") : (u[c] ?? "");
       v = String(v);
       return /[",\\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
     }).join(","));

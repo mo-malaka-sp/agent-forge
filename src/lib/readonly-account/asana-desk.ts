@@ -19,6 +19,8 @@ export type AsanaDeskConfig = {
   doneStatus: string;
   declinedStatus: string;
   accountField: string;
+  /** Asana custom field for Request For (internal / customer / partner). */
+  requestForField: string;
   codeField: string;
   tenantLinkField: string;
   tenantLinkTemplate: string;
@@ -37,6 +39,7 @@ export function defaultAsanaDesk(): AsanaDeskConfig {
     doneStatus: "Implemented",
     declinedStatus: "Declined",
     accountField: "Sandbox account",
+    requestForField: "Request For",
     codeField: "Initial password",
     tenantLinkField: "",
     tenantLinkTemplate: "https://{tenant}.identitynow-demo.com",
@@ -52,6 +55,7 @@ export function asanaDeskPublic(config: AsanaDeskConfig): AsanaDeskPublic {
     doneStatus: config.doneStatus,
     declinedStatus: config.declinedStatus,
     accountField: config.accountField,
+    requestForField: config.requestForField,
     codeField: config.codeField,
     tenantLinkField: config.tenantLinkField,
     tenantLinkTemplate: config.tenantLinkTemplate,
@@ -200,6 +204,7 @@ function normalizeDesk(config: AsanaDeskConfig): AsanaDeskConfig {
         : text(config.doneStatus, defaults.doneStatus),
     declinedStatus: text(config.declinedStatus, defaults.declinedStatus),
     accountField: text(config.accountField, defaults.accountField),
+    requestForField: text(config.requestForField, defaults.requestForField),
     codeField: text(config.codeField, defaults.codeField),
     tenantLinkField: config.tenantLinkField?.trim() ?? "",
     tenantLinkTemplate: text(config.tenantLinkTemplate, defaults.tenantLinkTemplate),

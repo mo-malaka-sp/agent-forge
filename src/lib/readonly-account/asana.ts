@@ -652,24 +652,43 @@ const REQUEST_FOR_INLINE = /Request For:\s*([^,\n]+)/i;
 
 export type TestDriveRequestType = "internal" | "customer" | "partner";
 
-export function requestTypeFromNotes(notes: string): TestDriveRequestType | null {
-  const raw =
-    notes.match(REQUEST_FOR_LINE)?.[1]?.trim().toLowerCase() ??
-    notes.match(REQUEST_FOR_INLINE)?.[1]?.trim().toLowerCase() ??
-    "";
-  if (!raw) {
+function parseRequestTypeLabel(raw: string): TestDriveRequestType | null {
+  const lower = raw.trim().toLowerCase();
+  if (!lower) {
     return null;
   }
-  if (raw.startsWith("internal")) {
+  if (lower.startsWith("internal")) {
     return "internal";
   }
-  if (raw === "partner") {
+  if (lower === "partner" || lower.includes("partner")) {
     return "partner";
   }
-  if (raw === "customer") {
+  if (lower === "customer" || lower.startsWith("customer")) {
     return "customer";
   }
   return null;
+}
+
+export function requestTypeFromNotes(notes: string): TestDriveRequestType | null {
+  const raw =
+    notes.match(REQUEST_FOR_LINE)?.[1]?.trim() ??
+    notes.match(REQUEST_FOR_INLINE)?.[1]?.trim() ??
+    "";
+  return parseRequestTypeLabel(raw);
+}
+
+/** Notes first, then Asana Request For custom field (desk label, e.g. "Request For"). */
+export function requestTypeFromTask(
+  notes: string,
+  fields: AsanaCustomField[] | undefined,
+  requestForFieldName: string,
+): TestDriveRequestType | null {
+  const fromNotes = requestTypeFromNotes(notes);
+  if (fromNotes) {
+    return fromNotes;
+  }
+  const fromField = customFieldTextByName(fields, requestForFieldName);
+  return fromField ? parseRequestTypeLabel(fromField) : null;
 }
 
 export function isInternalRequest(notes: string): boolean {
@@ -763,6 +782,10 @@ export function customFieldTextByName(fields: AsanaCustomField[] | undefined, fi
     return "";
   }
   const field = (fields ?? []).find((item) => (item.name ?? "").trim().toLowerCase() === wanted);
+  const enumName = field?.enum_value?.name?.trim();
+  if (enumName) {
+    return enumName;
+  }
   return (field?.text_value || field?.display_value || "").trim();
 }
 
@@ -2329,6 +2352,7 @@ export async function listAdoptionReportTasks(
     "custom_fields.name",
     "custom_fields.display_value",
     "custom_fields.text_value",
+    "custom_fields.enum_value.name",
     "custom_fields.people_value.name",
   ].join(",");
   const collected: import("@/lib/readonly-account/adoption-report").AdoptionReportTask[] = [];
@@ -2366,14 +2390,16 @@ export async function listAdoptionReportTasks(
       }
       const status = task.custom_type_status_option?.name?.trim() ?? "";
       const customFields = task.custom_fields ?? [];
+      const notes = task.notes ?? "";
       collected.push({
         taskGid: task.gid,
         cohortDate: created,
         status,
-        notes: task.notes ?? "",
+        notes,
         declineReason: null,
         submitterName: submitterNameFromCustomFields(customFields),
         sandboxFromField: customFieldTextByName(customFields, desk.accountField),
+        requestType: requestTypeFromTask(notes, customFields, desk.requestForField),
       });
     }
     offset = body.next_page?.offset;
