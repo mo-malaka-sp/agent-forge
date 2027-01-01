@@ -5,7 +5,7 @@ import { readSession, SESSION_COOKIE } from "@/lib/auth/session";
 import { buildOperatorReportFromSources } from "@/lib/readonly-account/adoption-report-service";
 import { canViewOperatorReport } from "@/lib/readonly-account/report-access";
 import { reportOutputLooksLikeLeak } from "@/lib/readonly-account/report-leak";
-import { renderOperatorReportHtml } from "@/lib/readonly-account/operator-report-render";
+import { renderOperatorReportHtml } from "@/lib/readonly-account/operator-report-v2-render";
 import { safError } from "@/lib/saf-poc/http";
 import { getSafPocStore } from "@/lib/saf-poc/storage";
 import { operatorReportQuerySchema } from "@/lib/validation/readonly-account-report.schema";

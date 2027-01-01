@@ -99,7 +99,8 @@ export function renderOperatorReportCsv(report: OperatorAdoptionReport): string 
   return [header, ...lines].join("\n");
 }
 
-export function renderOperatorReportHtml(report: OperatorAdoptionReport): string {
+/** Flat table layout (legacy); API serves {@link import("./operator-report-v2-render").renderOperatorReportHtml} instead. */
+export function renderOperatorReportTableHtml(report: OperatorAdoptionReport): string {
   const links = report.asanaLinks;
   const rows = report.accounts
     .map((row) => {
