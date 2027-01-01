@@ -3,9 +3,10 @@ import type { OperatorAccountRow, OperatorAdoptionReport } from "@/lib/readonly-
 import { slackMemberProfileUrl } from "@/lib/readonly-account/slack-dm";
 
 export type OperatorReportUserPayload = {
-  sandbox_account: string;
+  testdrive_account: string;
   company: string;
   user_type: string;
+  asana_status: string;
   requester: string;
   requester_slack_url: string | null;
   task_gid: string;
@@ -75,9 +76,10 @@ export function buildOperatorReportPayload(report: OperatorAdoptionReport): Oper
     const loginEvents = row.loginEventCount;
     const idle = (loginEvents ?? 0) === 0 && row.loginDateCount === 0;
     return {
-      sandbox_account: row.sandboxAccount,
+      testdrive_account: row.sandboxAccount,
       company: row.company === "—" ? "" : row.company,
       user_type: displayType(row.requestType),
+      asana_status: row.asanaStatus,
       requester: row.requester,
       requester_slack_url: row.requesterSlackUserId
         ? slackMemberProfileUrl(report.slackWorkspaceHost, row.requesterSlackUserId)
@@ -121,7 +123,7 @@ export function buildOperatorReportPayload(report: OperatorAdoptionReport): Oper
   const r = report.reconciliation;
   const reconciliationNote = [
     `${r.implementedWithoutSnapshot} implemented without login snapshot`,
-    `${r.tenantAccountCount} on Test Drive source`,
+    `${r.tenantAccountCount} on TestDriveUsers source`,
     `${r.loginSnapshotRecords} login records in store`,
     r.excludedSandboxRows > 0 ? `${r.excludedSandboxRows} row(s) hidden by exclude list` : "",
     r.tenantScanError ? `tenant scan: ${r.tenantScanError}` : "",

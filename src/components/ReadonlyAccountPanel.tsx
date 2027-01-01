@@ -81,7 +81,7 @@ export function ReadonlyAccountPanel() {
     workingStatus: "Evaluation",
     doneStatus: "Implemented",
     declinedStatus: "Declined",
-    accountField: "Sandbox account",
+    accountField: "TestDrive account",
     codeField: "Initial password",
     tenantLinkField: "",
     tenantLinkTemplate: "https://{tenant}.identitynow-demo.com",
@@ -203,7 +203,7 @@ export function ReadonlyAccountPanel() {
         throw new Error(body.error ?? `Save failed (${response.status}).`);
       }
       setReportExcludedSandboxes((body.sandboxes ?? sandboxes).join("\n"));
-      setReportExcludedSaved(`Saved ${body.sandboxes?.length ?? sandboxes.length} excluded sandbox(es).`);
+      setReportExcludedSaved(`Saved ${body.sandboxes?.length ?? sandboxes.length} excluded TestDrive account(s).`);
     } catch (error) {
       setReportExcludedSaved(error instanceof Error ? error.message : "Save failed.");
     } finally {
@@ -581,11 +581,11 @@ export function ReadonlyAccountPanel() {
         <div className="space-y-2 rounded-md border border-zinc-200 p-3 dark:border-zinc-800">
           <p className="text-xs font-medium text-zinc-800 dark:text-zinc-200">Adoption report (company-level)</p>
           <p className="text-xs text-zinc-600 dark:text-zinc-400">
-            Operator report (any signed-in Forge user): one row per sandbox account with login snapshot and ISC event activity.
-            Excluded sandboxes below are hidden from the operator report only — accounts stay on the tenant.
+            Operator report (any signed-in Forge user): one row per TestDrive account with login snapshot and ISC event activity.
+            Excluded TestDrive accounts below are hidden from the operator report only — accounts stay on the tenant.
           </p>
           <label className="block space-y-1 text-xs">
-            <span className="text-zinc-500">Excluded sandbox accounts (one per line or comma-separated)</span>
+            <span className="text-zinc-500">Excluded TestDrive accounts (one per line or comma-separated)</span>
             <textarea
               value={reportExcludedSandboxes}
               onChange={(event) => setReportExcludedSandboxes(event.target.value)}
@@ -601,7 +601,7 @@ export function ReadonlyAccountPanel() {
               onClick={() => void saveReportExclusions()}
               className="rounded-md border border-zinc-300 px-3 py-1 text-xs font-medium disabled:opacity-50 dark:border-zinc-700"
             >
-              {reportExcludedBusy ? "Saving…" : "Save excluded sandboxes"}
+              {reportExcludedBusy ? "Saving…" : "Save excluded TestDrive accounts"}
             </button>
             {reportExcludedSaved ? (
               <span className="text-xs text-zinc-600 dark:text-zinc-400">{reportExcludedSaved}</span>

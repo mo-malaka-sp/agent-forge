@@ -89,8 +89,8 @@ a { color: var(--cobalt); }
   </section>
   <section class="sec tablesec">
     <div class="sh">
-      <div><div class="kick">Detail</div><h3>Sandbox accounts</h3></div>
-      <input class="search" id="q" type="search" placeholder="Filter sandbox or company" autocomplete="off">
+      <div><div class="kick">Detail</div><h3>TestDrive accounts</h3></div>
+      <input class="search" id="q" type="search" placeholder="Filter TestDrive account or company" autocomplete="off">
       <div class="chipbs" id="typefilter" role="group"></div>
       <button class="btn pri" id="csv" type="button">Download CSV</button>
     </div>
@@ -102,7 +102,7 @@ a { color: var(--cobalt); }
     </div>
   </section>
   <p class="legend" id="recon"></p>
-  <p class="ft">AgentForge operator report · aggregates only</p>
+  <p class="ft">AgentForge operator report · activity layout v2 · aggregates only</p>
 </main>
 <script>
 const R = ${json};
@@ -124,7 +124,7 @@ function visibleUsers() {
     if (typeFilter !== "all" && u.user_type !== typeFilter) return false;
   if (query) {
       const q = query.toLowerCase();
-      const hay = (u.sandbox_account + " " + u.company + " " + u.requester).toLowerCase();
+      const hay = (u.testdrive_account + " " + u.company + " " + u.requester).toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -132,7 +132,7 @@ function visibleUsers() {
 }
 function renderHeader() {
   document.getElementById("title").textContent = R.report_title;
-  document.getElementById("tsub").innerHTML = "Tenant <b>activity</b> by sandbox · " + esc(R.time_range.from) + " → " + esc(R.time_range.to);
+  document.getElementById("tsub").innerHTML = "ISC tenant <b>activity</b> by TestDrive account · " + esc(R.time_range.from) + " → " + esc(R.time_range.to);
   document.getElementById("pills").innerHTML = [
     "<span class=\\"pill\\">Report " + esc(R.report_date) + "</span>",
     "<span class=\\"pill\\">" + R.summary.accounts + " accounts</span>",
@@ -164,19 +164,25 @@ function renderShare() {
   }).join("") || "<p class=\\"muted\\">No login events in range.</p>";
 }
 const COLS = [
-  { k: "sandbox_account", label: "Sandbox", num: false },
-  { k: "user_type", label: "Type", num: false },
+  { k: "account_created", label: "Created", num: false },
+  { k: "testdrive_account", label: "TestDrive account", num: false },
   { k: "company", label: "Company", num: false },
+  { k: "user_type", label: "Type", num: false },
+  { k: "asana_status", label: "Asana status", num: false },
   { k: "requester", label: "Requester", num: false },
+  { k: "login_days", label: "Login days", num: true },
+  { k: "last_login_day", label: "Last login day", num: false },
+  { k: "last_seen", label: "Last seen", num: false },
   { k: "event_days", label: "Event days", num: true },
   { k: "login_events", label: "Logins", num: true },
   { k: "session_count", label: "Sessions", num: true },
-  { k: "login_days", label: "Login days", num: true },
-  { k: "last_seen", label: "Last seen", num: false },
-  { k: "on_tenant", label: "Tenant", num: false },
+  { k: "password_set", label: "Password", num: false },
+  { k: "on_tenant", label: "On tenant", num: false },
 ];
 function cellValue(u, k) {
   if (k === "last_seen") return fmtSeen(u.last_seen);
+  if (k === "last_login_day") return u.last_login_day ? String(u.last_login_day) : "—";
+  if (k === "password_set") return u.password_set ? "yes" : "no";
   if (k === "on_tenant") return u.on_tenant ? "yes" : "no";
   if (k === "login_events" || k === "session_count" || k === "event_days") return u[k] == null ? "—" : u[k];
   return u[k] ?? "—";
@@ -224,7 +230,7 @@ document.getElementById("thead").addEventListener("click", (e) => {
   renderTable();
 });
 document.getElementById("csv").addEventListener("click", () => {
-  const cols = ["sandbox_account","user_type","company","requester","event_days","login_events","session_count","login_days","last_seen","password_set","on_tenant","flags","task_gid"];
+  const cols = ["account_created","testdrive_account","company","user_type","asana_status","requester","login_days","last_login_day","last_seen","event_days","login_events","session_count","password_set","on_tenant","flags","task_gid"];
   const lines = [cols.join(",")];
   for (const u of visibleUsers()) {
     lines.push(cols.map((c) => {

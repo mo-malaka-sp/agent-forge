@@ -40,7 +40,7 @@ export function operatorReportSlackSummary(report: OperatorAdoptionReport): stri
     `SAF Test Drive operator report (${report.periodFrom} to ${report.periodTo})`,
     `Accounts: ${t.accounts} · Implemented: ${t.implemented} · Activated (login days): ${t.activated}`,
     `No snapshot: ${t.noSnapshot} · Tenant-only: ${t.onTenantOnly}`,
-    "Sign in to Forge and open the report link for per-sandbox detail (event days, sessions).",
+    "Sign in to Forge and open the report link for per TestDrive account detail (event days, sessions).",
   ].join("\n");
 }
 
@@ -177,11 +177,11 @@ export function renderOperatorReportTableHtml(report: OperatorAdoptionReport): s
       <div class="tile"><div class="label">No snapshot</div><div class="value">${t.noSnapshot}</div></div>
       <div class="tile"><div class="label">Tenant only</div><div class="value">${t.onTenantOnly}</div></div>
     </div>
-    <p class="note">${r.implementedWithoutSnapshot} implemented without login snapshot · ${r.tenantAccountCount} on Test Drive source · ${r.loginSnapshotRecords} login records in store · <strong>Event days / Logins / Sessions</strong> come from ISC Search (<code>type:AUTH</code>, login-like, 30‑min session gap) for up to 20 sandboxes per report load${r.excludedSandboxRows > 0 ? ` · ${r.excludedSandboxRows} row(s) hidden by sandbox exclude list` : ""}${r.tenantScanError ? ` · tenant scan: ${escapeHtml(r.tenantScanError)}` : ""}</p>
+    <p class="note">${r.implementedWithoutSnapshot} implemented without login snapshot · ${r.tenantAccountCount} on TestDriveUsers source · ${r.loginSnapshotRecords} login records in store · <strong>Event days / Logins / Sessions</strong> come from ISC Search (<code>type:AUTH</code>, login-like, 30‑min session gap) for up to 30 TestDrive accounts per report load${r.excludedSandboxRows > 0 ? ` · ${r.excludedSandboxRows} row(s) hidden by exclude list` : ""}${r.tenantScanError ? ` · tenant scan: ${escapeHtml(r.tenantScanError)}` : ""}</p>
     <div class="scroll">
       <table>
         <thead><tr>
-          <th class="col-date">Created</th><th>Sandbox account</th><th>Company</th><th title="Request For: internal, customer, partner">Type</th><th>Asana status</th><th>Requester</th>
+          <th class="col-date">Created</th><th>TestDrive account</th><th>Company</th><th title="Request For: internal, customer, partner">Type</th><th>Asana status</th><th>Requester</th>
           <th class="num" title="UTC days from auth-user snapshot">Login days</th><th>Last login day</th><th>Last seen</th><th class="num" title="From ISC AUTH events">Event days</th><th class="num">Logins</th><th class="num">Sessions</th><th title="Set own password (snapshot)">Password</th><th>On tenant</th><th>Task</th><th>Flags</th>
         </tr></thead>
         <tbody>${rows}</tbody>

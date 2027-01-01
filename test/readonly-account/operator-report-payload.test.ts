@@ -84,6 +84,8 @@ describe("operator report payload", () => {
     const payload = buildOperatorReportPayload(report);
     assert.equal(payload.users.length, 2);
     assert.equal(payload.summary.total_login_events, 5);
+    assert.equal(payload.users[0]!.testdrive_account, "happy.falcon");
+    assert.equal(payload.users[0]!.asana_status, "Implemented");
     assert.equal(payload.users[0]!.user_type, "Customer");
     assert.equal(payload.users[1]!.user_type, "SailPoint");
     assert.equal(payload.users[1]!.idle, true);
