@@ -35,14 +35,13 @@ h1 { font-size: 32px; font-weight: 700; margin: 8px 0 8px; line-height: 1.1; }
 .pills { display: flex; flex-wrap: wrap; gap: 8px; }
 .pill { font-size: 10px; font-weight: 700; letter-spacing: .9px; text-transform: uppercase; border-radius: 999px; padding: 5px 13px; background: rgba(255,255,255,.12); border: 1px solid rgba(255,255,255,.22); }
 .wrap { max-width: 1224px; margin: 0 auto; padding: 24px 24px 48px; }
-.hero { background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--accent); border-radius: 14px; padding: 22px 26px; margin-bottom: 24px; }
-.box { border-left: 3px solid var(--accent); background: var(--soft); padding: 12px 18px; border-radius: 0 10px 10px 0; font-size: 14px; color: var(--muted); margin-bottom: 16px; }
-.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
-.tile { background: var(--soft); border-top: 3px solid var(--accent); border-radius: 8px; padding: 12px 16px; }
+.hero { background: var(--card); border: 1px solid var(--line); border-top: 4px solid var(--accent); border-radius: 14px; padding: 22px 26px 20px; margin-bottom: 24px; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(148px, 1fr)); gap: 12px; }
+.tile { background: var(--card); border: 1px solid var(--line); border-top: 3px solid var(--accent); border-radius: 8px; padding: 14px 16px; box-shadow: 0 1px 2px rgba(1,28,72,.04); }
 .tile .label { font-size: 10px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); font-weight: 700; }
 .tile .value { font-size: 24px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
 .tile .sub { font-size: 11px; color: var(--muted); margin-top: 6px; line-height: 1.35; }
-.intline { text-align: center; font-size: 13px; color: var(--muted); margin: -8px 0 20px; }
+.intline { text-align: left; font-size: 14px; color: var(--muted); margin: 0 0 18px; line-height: 1.5; }
 .intline b { color: var(--text); font-weight: 600; }
 .sec { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; margin-bottom: 20px; }
 .sh { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
@@ -82,9 +81,8 @@ a { color: var(--cobalt); }
 </header>
 <main class="wrap">
   <section class="hero">
-    <div class="box" id="legendBox"></div>
-    <div class="tiles" id="tiles"></div>
     <p class="intline" id="internalLine"></p>
+    <div class="tiles" id="tiles"></div>
   </section>
   <section class="sec" id="shareSec">
     <div class="sh">
@@ -140,12 +138,10 @@ function renderHeader() {
   document.getElementById("tsub").innerHTML = "ISC tenant <b>activity</b> by TestDrive account · " + esc(R.time_range.from) + " → " + esc(R.time_range.to);
   document.getElementById("pills").innerHTML = [
     "<span class=\\"pill\\">Report " + esc(R.report_date) + "</span>",
-    "<span class=\\"pill\\">" + R.summary.accounts + " accounts in period</span>",
     R.summary.unknown_type_accounts > 0
       ? "<span class=\\"pill\\">" + R.summary.unknown_type_accounts + " unclassified</span>"
       : "",
   ].join("");
-  document.getElementById("legendBox").textContent = R.legend;
   document.getElementById("recon").textContent = R.reconciliation_note;
 }
 function fmtDelta(n) {
@@ -159,19 +155,19 @@ function renderTiles() {
   const retSub = "2+ event days in period";
   const wkSub = e.active_last_7 + " · " + fmtDelta(e.active_last_7_delta);
   const expSub = "expire within 7 days, no login";
-  const tiles = [
-    ["External accounts", e.accounts, extSub],
-    ["External activation", actSub, "ISC AUTH in period"],
-    ["Returning", e.returning, retSub],
-    ["Active last 7 days", e.active_last_7, wkSub],
-    ["Expiring unused", e.expiring_unused, expSub],
-  ];
-  document.getElementById("tiles").innerHTML = tiles.map(([label, value, sub]) =>
-    "<div class=\\"tile\\"><div class=\\"label\\">" + esc(label) + "</div><div class=\\"value\\">" + esc(String(value)) + "</div><div class=\\"sub\\">" + esc(sub) + "</div></div>"
-  ).join("");
   const i = R.summary.internal;
   document.getElementById("internalLine").innerHTML =
     "Internal use: <b>" + i.activated + " of " + i.accounts + " accounts logged in (" + i.activation_pct + "%)</b>";
+  const tiles = [
+    ["External accounts", e.accounts, extSub, "var(--c-customer)"],
+    ["External activation", actSub, "ISC AUTH in period", "var(--blue)"],
+    ["Returning", e.returning, retSub, "var(--aqua)"],
+    ["Active last 7 days", e.active_last_7, wkSub, "var(--pink)"],
+    ["Expiring unused", e.expiring_unused, expSub, "var(--lime)"],
+  ];
+  document.getElementById("tiles").innerHTML = tiles.map(([label, value, sub, col]) =>
+    "<div class=\\"tile\\" style=\\"border-top-color:" + col + "\\"><div class=\\"label\\">" + esc(label) + "</div><div class=\\"value\\">" + esc(String(value)) + "</div><div class=\\"sub\\">" + esc(sub) + "</div></div>"
+  ).join("");
 }
 function renderShare() {
   const rows = R.summary.activation_by_type.filter((row) => row.type !== "unknown");
