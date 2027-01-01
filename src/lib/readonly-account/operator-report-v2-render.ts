@@ -41,7 +41,13 @@ h1 { font-size: 32px; font-weight: 700; margin: 8px 0 8px; line-height: 1.1; }
 .tile .label { font-size: 10px; text-transform: uppercase; letter-spacing: .8px; color: var(--muted); font-weight: 700; }
 .tile .value { font-size: 24px; font-weight: 600; margin-top: 4px; font-variant-numeric: tabular-nums; }
 .tile .sub { font-size: 11px; color: var(--muted); margin-top: 6px; line-height: 1.35; }
-.intline { text-align: left; font-size: 14px; color: var(--muted); margin: 0 0 18px; line-height: 1.5; }
+.intline { text-align: left; font-size: 13px; color: var(--muted); margin: 16px 0 0; line-height: 1.5; }
+details.tablesec > summary { cursor: pointer; font-weight: 600; font-size: 15px; list-style: none; }
+details.tablesec > summary::-webkit-details-marker { display: none; }
+details.tablesec[open] .tabletools { display: flex; }
+.tabletools { display: none; flex-wrap: wrap; align-items: center; gap: 12px; margin: 14px 0; }
+details.tablesec .tableinner { margin-top: 8px; }
+.srow.muted { opacity: .65; }
 .intline b { color: var(--text); font-weight: 600; }
 .sec { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px 22px; margin-bottom: 20px; }
 .sh { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-bottom: 14px; }
@@ -73,7 +79,7 @@ a { color: var(--cobalt); }
 <body>
 <header class="top">
   <div class="topin">
-    <div class="eyebrow">Internal · Operators</div>
+    <div class="eyebrow">Internal use only</div>
     <h1 id="title">SAF Test Drive Activity Report</h1>
     <p class="tsub" id="tsub"></p>
     <div class="pills" id="pills"></div>
@@ -81,8 +87,8 @@ a { color: var(--cobalt); }
 </header>
 <main class="wrap">
   <section class="hero">
-    <p class="intline" id="internalLine"></p>
     <div class="tiles" id="tiles"></div>
+    <p class="intline" id="internalLine"></p>
   </section>
   <section class="sec" id="shareSec">
     <div class="sh">
@@ -90,20 +96,20 @@ a { color: var(--cobalt); }
     </div>
     <div class="stack" id="stack"></div>
   </section>
-  <section class="sec tablesec">
-    <div class="sh">
-      <div><div class="kick">Detail</div><h3>TestDrive accounts</h3></div>
+  <details class="sec tablesec" id="detailSec">
+    <summary id="detailSummary">Account details</summary>
+    <div class="tabletools sh">
       <input class="search" id="q" type="search" placeholder="Filter TestDrive account or company" autocomplete="off">
       <div class="chipbs" id="typefilter" role="group"></div>
       <button class="btn pri" id="csv" type="button">Download CSV</button>
     </div>
-    <div class="scroll">
+    <div class="tableinner scroll">
     <table class="main">
       <thead><tr id="thead"></tr></thead>
       <tbody id="body"></tbody>
     </table>
     </div>
-  </section>
+  </details>
   <p class="legend" id="recon"></p>
   <p class="ft">AgentForge operator report · activity layout v2 · aggregates only</p>
 </main>
@@ -144,59 +150,77 @@ function renderHeader() {
   ].join("");
   document.getElementById("recon").textContent = R.reconciliation_note;
 }
-function fmtDelta(n) {
-  if (n === 0) return "no change vs prior week";
-  return (n > 0 ? "+" : "") + n + " vs prior week";
+function cardText(metric) {
+  if (metric && metric.kind === "na") return { main: "Not available", sub: metric.reason };
+  const value = metric && metric.kind === "count" ? metric.value : metric;
+  const detail = metric && metric.kind === "count" ? metric.detail : "";
+  return { main: String(value ?? ""), sub: detail || "" };
 }
 function renderTiles() {
   const e = R.summary.external;
   const extSub = e.customer + " customer · " + e.partner + " partner";
-  const actSub = e.activated + " of " + e.accounts + " (" + e.activation_pct + "%)";
-  const retSub = "2+ event days in period";
-  const wkSub = e.active_last_7 + " · " + fmtDelta(e.active_last_7_delta);
-  const expSub = "expire within 7 days, no login";
+  const actPct = e.activation_pct == null ? "—" : e.activation_pct + "%";
+  const wk = cardText(e.active_last_7);
+  const wkSub =
+    e.active_last_7_delta == null
+      ? (wk.sub || "prior week comparison hidden when both weeks are zero")
+      : ((e.active_last_7_delta > 0 ? "+" : "") + e.active_last_7_delta + " vs prior week");
+  const expMain = cardText(e.unused_expiring);
+  const expiredLine =
+    e.unused_expired.kind === "count"
+      ? e.unused_expired.value + " expired unused"
+      : e.unused_expired.kind === "na"
+        ? e.unused_expired.reason
+        : "";
   const i = R.summary.internal;
   document.getElementById("internalLine").innerHTML =
     "Internal use: <b>" + i.activated + " of " + i.accounts + " accounts logged in (" + i.activation_pct + "%)</b>";
   const tiles = [
-    ["External accounts", e.accounts, extSub, "var(--c-customer)"],
-    ["External activation", actSub, "ISC AUTH in period", "var(--blue)"],
-    ["Returning", e.returning, retSub, "var(--aqua)"],
-    ["Active last 7 days", e.active_last_7, wkSub, "var(--pink)"],
-    ["Expiring unused", e.expiring_unused, expSub, "var(--lime)"],
+    ["External accounts", String(e.accounts), extSub, "var(--c-customer)"],
+    ["External activation", e.activation_main, actPct + " of external", "var(--blue)"],
+    ["Returning", String(e.returning), "2+ login days in period", "var(--aqua)"],
+    ["Active last 7 days", wk.main, wkSub, "var(--pink)"],
+    ["Unused", expMain.main, e.unused_expiring.kind === "na" ? expMain.sub : (expiredLine ? expiredLine + " · " : "") + "expiring within 7 days", "var(--lime)"],
   ];
   document.getElementById("tiles").innerHTML = tiles.map(([label, value, sub, col]) =>
     "<div class=\\"tile\\" style=\\"border-top-color:" + col + "\\"><div class=\\"label\\">" + esc(label) + "</div><div class=\\"value\\">" + esc(String(value)) + "</div><div class=\\"sub\\">" + esc(sub) + "</div></div>"
   ).join("");
 }
 function renderShare() {
-  const rows = R.summary.activation_by_type.filter((row) => row.type !== "unknown");
-  document.getElementById("stack").innerHTML = rows.map((row) => {
-    const pct = row.rate_pct;
+  let html = R.summary.chart_by_type.map((row) => {
+    const pct = row.accounts === 0 ? 0 : row.rate_pct;
     const col = TYPE_COLOR[String(row.type).toLowerCase()] || "var(--accent)";
     return "<div class=\\"srow\\"><span>" + esc(row.type) + " · " + row.activated + "/" + row.accounts + "</span><div class=\\"sbar\\"><i style=\\"width:" + pct + "%;background:" + col + "\\"></i></div><span class=\\"num\\">" + pct + "%</span></div>";
-  }).join("") || "<p class=\\"muted\\">No classified accounts.</p>";
+  }).join("");
+  if (R.summary.unknown_type_accounts > 0) {
+    const u = R.summary.activation_by_type.find((row) => row.type === "unknown");
+    html += "<div class=\\"srow muted\\"><span>unknown · " + (u ? u.activated + "/" + u.accounts : "0/0") + " (excluded from adoption)</span><div class=\\"sbar\\"></div><span class=\\"num\\">—</span></div>";
+  }
+  document.getElementById("stack").innerHTML = html;
 }
+document.getElementById("detailSummary").textContent = "Account details (" + R.users.length + ")";
 const COLS = [
   { k: "account_created", label: "Created", num: false, date: true },
   { k: "testdrive_account", label: "TestDrive account", num: false },
   { k: "company", label: "Company", num: false },
   { k: "user_type", label: "Type", num: false, title: "Request For: internal, customer, partner" },
-  { k: "asana_status", label: "Asana status", num: false },
+  { k: "expires", label: "Expires", num: false, date: true },
+  { k: "status", label: "Status", num: false },
   { k: "requester", label: "Requester", num: false },
-  { k: "last_seen", label: "Last seen", num: false, date: true, title: "Latest login timestamp from ISC events or auth snapshot" },
-  { k: "event_days", label: "Event days", num: true, title: "Distinct UTC days with AUTH login-like events" },
-  { k: "login_events", label: "Logins", num: true, title: "Login-like AUTH events in report period" },
-  { k: "session_count", label: "Sessions", num: true, title: "30-minute session gap buckets (count only)" },
-  { k: "password_set", label: "Password", num: false, title: "Customer set own password (snapshot)" },
+  { k: "last_seen", label: "Last seen", num: false, date: true },
+  { k: "event_days", label: "Event days", num: true },
+  { k: "login_events", label: "Logins", num: true },
+  { k: "session_count", label: "Sessions", num: true },
+  { k: "password_set", label: "Password", num: false },
   { k: "on_tenant", label: "On tenant", num: false },
 ];
 function cellValue(u, k) {
   if (k === "last_seen") return esc(u.last_seen_display || "—");
   if (k === "password_set") return u.password_set ? "yes" : "no";
   if (k === "on_tenant") return u.on_tenant ? "yes" : "no";
+  if (k === "expires") return u.expires ? esc(u.expires) : "—";
   if (k === "login_events" || k === "session_count" || k === "event_days") return u[k] == null ? "—" : u[k];
-  return u[k] ?? "—";
+  return esc(u[k] ?? "—");
 }
 function renderTable() {
   const users = [...visibleUsers()].sort((a, b) => {
@@ -213,9 +237,8 @@ function renderTable() {
     const cls = [c.num ? "num" : "", c.date ? "col-date" : ""].filter(Boolean).join(" ");
     const title = c.title ? ' title="' + esc(c.title) + '"' : "";
     return "<th class=\\"" + cls + "\\" data-k=\\"" + c.k + "\\"" + title + ">" + esc(c.label) + "</th>";
-  }).join("") + "<th>Task</th><th>Flags</th>";
+  }).join("") + "<th>Task</th>";
   document.getElementById("body").innerHTML = users.map((u) => {
-    const flags = (u.flags || []).map((f) => "<span class=\\"badge\\">" + esc(f) + "</span>").join("");
     const task = u.task_url ? '<a href="' + esc(u.task_url) + '" target="_blank" rel="noopener">Task</a>' : esc(u.task_gid);
     const handle = requesterLabel(u.requester);
     const req = u.requester_slack_url ? '<a href="' + esc(u.requester_slack_url) + '" target="_blank" rel="noopener">' + esc(handle) + "</a>" : esc(handle);
@@ -224,7 +247,7 @@ function renderTable() {
       const cls = [c.num ? "num" : "", c.date ? "col-date" : ""].filter(Boolean).join(" ");
       return "<td class=\\"" + cls + "\\">" + val + "</td>";
     });
-    return "<tr>" + cells.join("") + "<td>" + task + "</td><td>" + flags + "</td></tr>";
+    return "<tr>" + cells.join("") + "<td>" + task + "</td></tr>";
   }).join("");
 }
 function renderTypeFilter() {
@@ -249,11 +272,11 @@ document.getElementById("thead").addEventListener("click", (e) => {
   renderTable();
 });
 document.getElementById("csv").addEventListener("click", () => {
-  const cols = ["account_created","testdrive_account","company","user_type","asana_status","requester","last_seen","event_days","login_events","session_count","password_set","on_tenant","activated","flags","task_gid"];
+  const cols = ["account_created","testdrive_account","company","user_type","expires","status","asana_status","requester","last_seen","event_days","login_events","session_count","password_set","on_tenant","activated","task_gid"];
   const lines = [cols.join(",")];
   for (const u of visibleUsers()) {
     lines.push(cols.map((c) => {
-      let v = c === "flags" ? (u.flags || []).join("|") : c === "password_set" ? (u.password_set ? "yes" : "no") : c === "on_tenant" ? (u.on_tenant ? "yes" : "no") : c === "activated" ? (u.activated ? "yes" : "no") : c === "last_seen" ? (u.last_seen ?? "") : (u[c] ?? "");
+      let v = c === "password_set" ? (u.password_set ? "yes" : "no") : c === "on_tenant" ? (u.on_tenant ? "yes" : "no") : c === "activated" ? (u.activated ? "yes" : "no") : c === "last_seen" ? (u.last_seen ?? "") : (u[c] ?? "");
       v = String(v);
       return /[",\\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
     }).join(","));

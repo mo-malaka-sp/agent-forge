@@ -21,6 +21,7 @@ import {
   reconcileLoginRecordFromAuth,
   type LoginRecord,
 } from "@/lib/readonly-account/login-snapshot";
+import { isExternalRequestType } from "@/lib/readonly-account/operator-report-activation";
 import { normalizeSandboxAccount } from "@/lib/readonly-account/report-exclusions";
 import {
   buildOperatorAdoptionReport,
@@ -118,7 +119,13 @@ function bestLoginForUsername(logins: LoginRecord[], sandboxAccount: string): Lo
   return matches.sort((left, right) => right.loginDates.length - left.loginDates.length)[0];
 }
 
-type ReconcileCandidate = { taskGid: string; username: string; extensionCount: number; score: number };
+type ReconcileCandidate = {
+  taskGid: string;
+  username: string;
+  extensionCount: number;
+  score: number;
+  external: boolean;
+};
 
 function operatorReconcileCandidates(input: {
   tasks: Awaited<ReturnType<typeof listAdoptionReportTasks>>;
@@ -139,6 +146,8 @@ function operatorReconcileCandidates(input: {
     if (task.status.trim().toLowerCase() !== done) {
       continue;
     }
+    const requestType = task.requestType ?? null;
+    const external = isExternalRequestType(requestType ?? "");
     const expiry = expiryByTask.get(task.taskGid);
     const accounts = expiry?.accounts ?? [];
     for (const account of accounts) {
@@ -153,10 +162,14 @@ function operatorReconcileCandidates(input: {
         username: username.toLowerCase(),
         extensionCount: expiry?.extensionCount ?? 0,
         score,
+        external,
       });
     }
   }
-  candidates.sort((left, right) => right.score - left.score);
+  candidates.sort(
+    (left, right) =>
+      Number(right.external) - Number(left.external) || right.score - left.score,
+  );
   return candidates;
 }
 

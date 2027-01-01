@@ -11,6 +11,7 @@ function row(partial: Partial<OperatorAccountRow> & Pick<OperatorAccountRow, "re
     company: "—",
     asanaStatus: "Implemented",
     identityId: null,
+    loginDates: [],
     loginDateCount: 0,
     lastLoginDate: null,
     lastSeenAt: null,
@@ -27,19 +28,21 @@ function row(partial: Partial<OperatorAccountRow> & Pick<OperatorAccountRow, "re
     requester: "—",
     requesterSlackUserId: null,
     flags: [],
+    accountStatus: "Not activated",
     ...partial,
   };
 }
 
 describe("operator leadership summary", () => {
-  it("counts external adoption and activation by type", () => {
+  it("aligns external activation and chart with table rows", () => {
     const accounts: OperatorAccountRow[] = [
       row({
         requestType: "customer",
         sandboxAccount: "a",
-        loginEventCount: 3,
-        eventActiveDays: 2,
-        lastSeenAt: "2026-12-30T10:00:00.000Z",
+        loginDates: ["2026-12-30"],
+        eventActiveDays: 1,
+        loginEventCount: 1,
+        accountStatus: "Active",
       }),
       row({ requestType: "customer", sandboxAccount: "b" }),
       row({ requestType: "partner", sandboxAccount: "c" }),
@@ -48,20 +51,18 @@ describe("operator leadership summary", () => {
         sandboxAccount: "d",
         loginEventCount: 1,
         eventActiveDays: 1,
-        lastSeenAt: "2026-12-31T08:00:00.000Z",
+        accountStatus: "Active",
       }),
-      row({ requestType: "unknown", sandboxAccount: "(unknown account)" }),
+      row({ requestType: "unknown", sandboxAccount: "z" }),
     ];
-    const summary = buildOperatorLeadershipSummary(accounts, "2026-12-31");
+    const summary = buildOperatorLeadershipSummary(accounts, "2026-12-31", "2026-12-14", "2026-12-31");
     assert.equal(summary.external.accounts, 3);
-    assert.equal(summary.external.customer, 2);
-    assert.equal(summary.external.partner, 1);
     assert.equal(summary.external.activated, 1);
-    assert.equal(summary.external.activation_pct, 33.3);
-    assert.equal(summary.internal.activated, 1);
+    assert.equal(summary.external.activation_main, "1 of 3");
     assert.equal(summary.unknown_type_accounts, 1);
-    const customerRate = summary.activation_by_type.find((entry) => entry.type === "customer");
-    assert.equal(customerRate?.activated, 1);
-    assert.equal(customerRate?.rate_pct, 50);
+    assert.equal(summary.chart_by_type.find((entry) => entry.type === "partner")?.accounts, 1);
+    const customer = summary.chart_by_type.find((entry) => entry.type === "customer");
+    assert.equal(customer?.activated, 1);
+    assert.equal(customer?.rate_pct, 50);
   });
 });

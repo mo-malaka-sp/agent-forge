@@ -3,12 +3,13 @@ import { describe, it } from "node:test";
 
 import { buildOperatorReportPayload } from "@/lib/readonly-account/operator-report-payload";
 import type { OperatorAdoptionReport } from "@/lib/readonly-account/operator-adoption-report";
+import { reportOutputLooksLikeLeak } from "@/lib/readonly-account/report-leak";
 
 describe("operator report payload", () => {
-  it("maps external leadership summary and activation by type", () => {
+  it("maps external leadership summary without contact emails", () => {
     const report: OperatorAdoptionReport = {
       reportDate: "2026-12-31",
-      periodFrom: "2026-12-01",
+      periodFrom: "2026-12-14",
       periodTo: "2026-12-31",
       totals: {
         accounts: 2,
@@ -26,6 +27,9 @@ describe("operator report payload", () => {
         implementedWithoutSnapshot: 0,
         excludedSandboxRows: 0,
         unknownTypeAccounts: 0,
+        missingExpiryAccounts: 1,
+        missingCompanyAccounts: 0,
+        excludedByCohortAccountRows: 5,
       },
       asanaLinks: null,
       slackWorkspaceHost: "example.slack.com",
@@ -38,6 +42,7 @@ describe("operator report payload", () => {
           asanaStatus: "Implemented",
           sandboxAccount: "happy.falcon",
           identityId: "id-1",
+          loginDates: ["2026-12-30"],
           loginDateCount: 1,
           lastLoginDate: "2026-12-30",
           lastSeenAt: "2026-12-30T12:00:00.000Z",
@@ -54,6 +59,7 @@ describe("operator report payload", () => {
           requester: "Mo",
           requesterSlackUserId: null,
           flags: ["activated"],
+          accountStatus: "Active",
         },
         {
           taskGid: "2",
@@ -63,6 +69,7 @@ describe("operator report payload", () => {
           asanaStatus: "Implemented",
           sandboxAccount: "calm.tiger9452",
           identityId: "id-2",
+          loginDates: [],
           loginDateCount: 0,
           lastLoginDate: null,
           lastSeenAt: null,
@@ -79,17 +86,17 @@ describe("operator report payload", () => {
           requester: "—",
           requesterSlackUserId: null,
           flags: ["no-snapshot"],
+          accountStatus: "Not activated",
         },
       ],
     };
     const payload = buildOperatorReportPayload(report);
     assert.equal(payload.users.length, 2);
     assert.equal(payload.users[0]!.activated, true);
-    assert.equal(payload.users[1]!.idle, true);
-    assert.equal(payload.summary.external.accounts, 1);
+    assert.equal(payload.users[0]!.testdrive_account, "happy.falcon");
     assert.equal(payload.summary.external.activated, 1);
-    assert.equal(payload.summary.internal.accounts, 1);
-    const customer = payload.summary.activation_by_type.find((row) => row.type === "customer");
-    assert.equal(customer?.rate_pct, 100);
+    assert.match(payload.reconciliation_note, /excluded/);
+    const embedded = JSON.stringify(payload);
+    assert.equal(reportOutputLooksLikeLeak(embedded, { operator: true }), null);
   });
 });
