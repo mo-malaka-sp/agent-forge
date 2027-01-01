@@ -86,10 +86,10 @@ describe("operator report payload", () => {
     assert.equal(payload.summary.total_login_events, 5);
     assert.equal(payload.users[0]!.testdrive_account, "happy.falcon");
     assert.equal(payload.users[0]!.asana_status, "Implemented");
-    assert.equal(payload.users[0]!.user_type, "Customer");
-    assert.equal(payload.users[1]!.user_type, "SailPoint");
+    assert.equal(payload.users[0]!.user_type, "customer");
+    assert.equal(payload.users[1]!.user_type, "internal");
     assert.equal(payload.users[1]!.idle, true);
-    const customer = payload.summary.by_user_type.find((row) => row.type === "Customer");
+    const customer = payload.summary.by_user_type.find((row) => row.type === "customer");
     assert.equal(customer?.login_events, 5);
     assert.equal(customer?.share_pct, 100);
   });

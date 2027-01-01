@@ -60,6 +60,7 @@ table.main { width: 100%; border-collapse: collapse; font-size: 13px; }
 table.main th { background: var(--navy); color: #fff; text-align: left; font-size: 10px; text-transform: uppercase; letter-spacing: .4px; padding: 10px 10px; white-space: nowrap; cursor: pointer; user-select: none; }
 table.main td { border-bottom: 1px solid var(--line); padding: 10px 10px; vertical-align: top; }
 table.main td.num { text-align: right; font-variant-numeric: tabular-nums; }
+table.main th.col-date, table.main td.col-date { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .badge { display: inline-block; font-size: 9px; text-transform: uppercase; letter-spacing: .4px; padding: 2px 6px; border-radius: 4px; background: var(--soft); color: var(--muted); margin: 1px 3px 1px 0; }
 a { color: var(--cobalt); }
 .legend { font-size: 13px; color: var(--muted); line-height: 1.55; padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
@@ -106,7 +107,7 @@ a { color: var(--cobalt); }
 </main>
 <script>
 const R = ${json};
-const TYPE_COLOR = { Customer: "var(--c-customer)", Partner: "var(--c-partner)", SailPoint: "var(--c-sailpoint)", Other: "var(--c-other)" };
+const TYPE_COLOR = { customer: "var(--c-customer)", partner: "var(--c-partner)", internal: "var(--c-sailpoint)", other: "var(--c-other)" };
 let typeFilter = "all";
 let query = "";
 let sortKey = "login_events";
@@ -115,9 +116,9 @@ let sortDir = -1;
 function esc(s) {
   return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/"/g,"&quot;");
 }
-function fmtSeen(iso) {
-  if (!iso) return "—";
-  return iso.slice(0, 19).replace("T", " ") + " UTC";
+function requesterLabel(name) {
+  if (!name || name === "—") return "—";
+  return name.startsWith("@") ? name : "@" + name;
 }
 function visibleUsers() {
   return R.users.filter((u) => {
@@ -159,29 +160,29 @@ function renderShare() {
   const max = Math.max(1, ...R.summary.by_user_type.map((x) => x.login_events));
   document.getElementById("stack").innerHTML = R.summary.by_user_type.map((row) => {
     const pct = Math.round((row.login_events / max) * 100);
-    const col = TYPE_COLOR[row.type] || "var(--accent)";
+    const col = TYPE_COLOR[String(row.type).toLowerCase()] || "var(--accent)";
     return "<div class=\\"srow\\"><span>" + esc(row.type) + " · " + row.users + "</span><div class=\\"sbar\\"><i style=\\"width:" + pct + "%;background:" + col + "\\"></i></div><span class=\\"num\\">" + row.login_events + "</span></div>";
   }).join("") || "<p class=\\"muted\\">No login events in range.</p>";
 }
 const COLS = [
-  { k: "account_created", label: "Created", num: false },
+  { k: "account_created", label: "Created", num: false, date: true },
   { k: "testdrive_account", label: "TestDrive account", num: false },
   { k: "company", label: "Company", num: false },
-  { k: "user_type", label: "Type", num: false },
+  { k: "user_type", label: "Type", num: false, title: "Request For: internal, customer, partner" },
   { k: "asana_status", label: "Asana status", num: false },
   { k: "requester", label: "Requester", num: false },
-  { k: "login_days", label: "Login days", num: true },
-  { k: "last_login_day", label: "Last login day", num: false },
-  { k: "last_seen", label: "Last seen", num: false },
-  { k: "event_days", label: "Event days", num: true },
-  { k: "login_events", label: "Logins", num: true },
-  { k: "session_count", label: "Sessions", num: true },
-  { k: "password_set", label: "Password", num: false },
+  { k: "login_days", label: "Login days", num: true, title: "Distinct UTC days from auth-user snapshot" },
+  { k: "last_login_day", label: "Last login day", num: false, date: true, title: "Latest snapshot login day (UTC date only)" },
+  { k: "last_seen", label: "Last seen", num: false, date: true, title: "Latest login timestamp from ISC events or auth snapshot" },
+  { k: "event_days", label: "Event days", num: true, title: "Distinct UTC days with AUTH login-like events" },
+  { k: "login_events", label: "Logins", num: true, title: "Login-like AUTH events in report period" },
+  { k: "session_count", label: "Sessions", num: true, title: "30-minute session gap buckets (count only)" },
+  { k: "password_set", label: "Password", num: false, title: "Customer set own password (snapshot)" },
   { k: "on_tenant", label: "On tenant", num: false },
 ];
 function cellValue(u, k) {
-  if (k === "last_seen") return fmtSeen(u.last_seen);
-  if (k === "last_login_day") return u.last_login_day ? String(u.last_login_day) : "—";
+  if (k === "last_seen") return esc(u.last_seen_display || "—");
+  if (k === "last_login_day") return u.last_login_day ? esc(u.last_login_day) : "—";
   if (k === "password_set") return u.password_set ? "yes" : "no";
   if (k === "on_tenant") return u.on_tenant ? "yes" : "no";
   if (k === "login_events" || k === "session_count" || k === "event_days") return u[k] == null ? "—" : u[k];
@@ -194,16 +195,20 @@ function renderTable() {
     if (typeof av === "number" && typeof bv === "number") return (av - bv) * sortDir;
     return String(av).localeCompare(String(bv)) * sortDir;
   });
-  document.getElementById("thead").innerHTML = COLS.map((c) =>
-    "<th class=\\"" + (c.num ? "num" : "") + "\\" data-k=\\"" + c.k + "\\">" + esc(c.label) + "</th>"
-  ).join("") + "<th>Task</th><th>Flags</th>";
+  document.getElementById("thead").innerHTML = COLS.map((c) => {
+    const cls = [c.num ? "num" : "", c.date ? "col-date" : ""].filter(Boolean).join(" ");
+    const title = c.title ? ' title="' + esc(c.title) + '"' : "";
+    return "<th class=\\"" + cls + "\\" data-k=\\"" + c.k + "\\"" + title + ">" + esc(c.label) + "</th>";
+  }).join("") + "<th>Task</th><th>Flags</th>";
   document.getElementById("body").innerHTML = users.map((u) => {
     const flags = (u.flags || []).map((f) => "<span class=\\"badge\\">" + esc(f) + "</span>").join("");
     const task = u.task_url ? '<a href="' + esc(u.task_url) + '" target="_blank" rel="noopener">Task</a>' : esc(u.task_gid);
-    const req = u.requester_slack_url ? '<a href="' + esc(u.requester_slack_url) + '" target="_blank" rel="noopener">' + esc(u.requester) + "</a>" : esc(u.requester);
+    const handle = requesterLabel(u.requester);
+    const req = u.requester_slack_url ? '<a href="' + esc(u.requester_slack_url) + '" target="_blank" rel="noopener">' + esc(handle) + "</a>" : esc(handle);
     const cells = COLS.map((c) => {
       const val = c.k === "requester" ? req : cellValue(u, c.k);
-      return "<td class=\\"" + (c.num ? "num" : "") + "\\">" + val + "</td>";
+      const cls = [c.num ? "num" : "", c.date ? "col-date" : ""].filter(Boolean).join(" ");
+      return "<td class=\\"" + cls + "\\">" + val + "</td>";
     });
     return "<tr>" + cells.join("") + "<td>" + task + "</td><td>" + flags + "</td></tr>";
   }).join("");

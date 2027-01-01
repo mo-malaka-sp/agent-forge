@@ -10,6 +10,10 @@ import type { AdoptionReportTask } from "@/lib/readonly-account/adoption-report"
 import { EXPIRY_PREFIX, type ExpiryAccount, type ExpiryRecord } from "@/lib/readonly-account/expiry";
 import type { IdentityActivityRecord } from "@/lib/readonly-account/identity-activity";
 import type { LoginRecord } from "@/lib/readonly-account/login-snapshot";
+import {
+  filterSaneLoginDates,
+  sanitizeLastSeenIso,
+} from "@/lib/readonly-account/operator-report-display";
 import { isSandboxExcluded, normalizeSandboxAccount } from "@/lib/readonly-account/report-exclusions";
 
 export type TenantAccountMeta = {
@@ -251,7 +255,7 @@ export function buildOperatorAdoptionReport(
       taskTenant.some((entry) => entry.accountId.toLowerCase() === sandboxKey) ||
       (sandboxAccount === "(unknown account)" && taskTenant.length > 0);
     const passwordSet = Boolean(login?.passwordSetAt);
-    const loginDates = login?.loginDates ?? [];
+    const loginDates = filterSaneLoginDates(login?.loginDates ?? []);
     const activated = loginDates.length > 0;
     const expiry = expiryByTask.get(task.taskGid);
     const expiryAccount = expiry?.accounts.find(
@@ -270,7 +274,7 @@ export function buildOperatorAdoptionReport(
       identityId: login?.identityId ?? account.identityId ?? null,
       loginDateCount: loginDates.length,
       lastLoginDate: loginDates.length > 0 ? loginDates[loginDates.length - 1]! : null,
-      lastSeenAt: activity?.lastSeenAt ?? login?.lastSeenAt ?? null,
+      lastSeenAt: sanitizeLastSeenIso(activity?.lastSeenAt ?? login?.lastSeenAt ?? null),
       eventActiveDays: activity?.distinctActiveDays ?? null,
       loginEventCount: activity?.loginEventCount ?? null,
       sessionCount: activity?.sessionCount ?? null,

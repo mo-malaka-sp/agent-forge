@@ -141,6 +141,8 @@ describe("login snapshot helpers", () => {
       utcDateFromAuthField(Date.parse("2026-12-03T15:04:05.000Z")),
       "2026-12-03",
     );
+    assert.equal(utcDateFromAuthField(0), null);
+    assert.equal(utcDateFromAuthField(1), null);
   });
 
   it("records login days from currentLoginTimestamp when lastLogin is unset", () => {

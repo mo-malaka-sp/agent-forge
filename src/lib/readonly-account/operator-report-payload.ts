@@ -1,5 +1,10 @@
 import { asanaTaskFocusUrl } from "@/lib/readonly-account/asana";
 import type { OperatorAccountRow, OperatorAdoptionReport } from "@/lib/readonly-account/operator-adoption-report";
+import {
+  formatLastSeenDisplay,
+  sanitizeLastSeenIso,
+  sanitizeLoginDay,
+} from "@/lib/readonly-account/operator-report-display";
 import { slackMemberProfileUrl } from "@/lib/readonly-account/slack-dm";
 
 export type OperatorReportUserPayload = {
@@ -15,6 +20,7 @@ export type OperatorReportUserPayload = {
   login_days: number;
   last_login_day: string | null;
   last_seen: string | null;
+  last_seen_display: string;
   event_days: number | null;
   login_events: number | null;
   session_count: number | null;
@@ -50,26 +56,6 @@ export type OperatorReportPayload = {
   users: OperatorReportUserPayload[];
 };
 
-function displayType(requestType: OperatorAccountRow["requestType"]): string {
-  if (requestType === "internal") {
-    return "SailPoint";
-  }
-  if (requestType === "customer") {
-    return "Customer";
-  }
-  if (requestType === "partner") {
-    return "Partner";
-  }
-  return "Other";
-}
-
-function saneLastSeen(value: string | null): string | null {
-  if (!value?.trim() || value.startsWith("1970-")) {
-    return null;
-  }
-  return value;
-}
-
 export function buildOperatorReportPayload(report: OperatorAdoptionReport): OperatorReportPayload {
   const links = report.asanaLinks;
   const users: OperatorReportUserPayload[] = report.accounts.map((row) => {
@@ -78,7 +64,7 @@ export function buildOperatorReportPayload(report: OperatorAdoptionReport): Oper
     return {
       testdrive_account: row.sandboxAccount,
       company: row.company === "—" ? "" : row.company,
-      user_type: displayType(row.requestType),
+      user_type: row.requestType,
       asana_status: row.asanaStatus,
       requester: row.requester,
       requester_slack_url: row.requesterSlackUserId
@@ -90,8 +76,9 @@ export function buildOperatorReportPayload(report: OperatorAdoptionReport): Oper
         : null,
       account_created: row.accountCreatedAt,
       login_days: row.loginDateCount,
-      last_login_day: row.lastLoginDate,
-      last_seen: saneLastSeen(row.lastSeenAt),
+      last_login_day: sanitizeLoginDay(row.lastLoginDate),
+      last_seen: sanitizeLastSeenIso(row.lastSeenAt),
+      last_seen_display: formatLastSeenDisplay(row.lastSeenAt),
       event_days: row.eventActiveDays,
       login_events: row.loginEventCount,
       session_count: row.sessionCount,
@@ -137,7 +124,7 @@ export function buildOperatorReportPayload(report: OperatorAdoptionReport): Oper
     report_date: report.reportDate,
     time_range: { from: report.periodFrom, to: report.periodTo },
     legend:
-      "Logins and session counts come from ISC Search (AUTH login-like events). Sessions are 30-minute gap buckets — counts only, no stored visit detail. Login days come from auth-user snapshot.",
+      "Login days and Last login day come from the auth-user snapshot (UTC calendar days). Last seen is the latest login timestamp from ISC AUTH events or that snapshot. Event days / Logins / Sessions are ISC Search aggregates (30‑minute session buckets, counts only).",
     reconciliation_note: reconciliationNote,
     summary: {
       accounts: report.totals.accounts,

@@ -48,8 +48,9 @@ export function utcDateFromTimestamp(raw: string): string | null {
     return trimmed.slice(0, 10);
   }
   const epoch = Date.parse(trimmed);
-  if (Number.isFinite(epoch)) {
-    return new Date(epoch).toISOString().slice(0, 10);
+  if (Number.isFinite(epoch) && epoch >= 86_400_000) {
+    const day = new Date(epoch).toISOString().slice(0, 10);
+    return day.startsWith("1970-") ? null : day;
   }
   return null;
 }
@@ -57,7 +58,15 @@ export function utcDateFromTimestamp(raw: string): string | null {
 // SailPoint has returned epoch milliseconds and ISO strings in the wild; accept both.
 export function utcDateFromAuthField(value: unknown): string | null {
   if (typeof value === "number" && Number.isFinite(value)) {
-    return new Date(value).toISOString().slice(0, 10);
+    if (value <= 0) {
+      return null;
+    }
+    const ms = value < 1e12 ? value * 1000 : value;
+    if (ms < 86_400_000) {
+      return null;
+    }
+    const day = new Date(ms).toISOString().slice(0, 10);
+    return day.startsWith("1970-") ? null : day;
   }
   if (typeof value === "string" && value.trim()) {
     return utcDateFromTimestamp(value);
