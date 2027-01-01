@@ -112,8 +112,8 @@ const R = ${json};
 const TYPE_COLOR = { customer: "var(--c-customer)", partner: "var(--c-partner)", internal: "var(--c-sailpoint)", other: "var(--c-other)" };
 let typeFilter = "all";
 let query = "";
-let sortKey = "login_events";
-let sortDir = -1;
+let sortKey = "account_created";
+let sortDir = 1;
 
 function esc(s) {
   return String(s ?? "").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/"/g,"&quot;");
@@ -200,8 +200,12 @@ function cellValue(u, k) {
 }
 function renderTable() {
   const users = [...visibleUsers()].sort((a, b) => {
-    const av = a[sortKey] ?? "";
-    const bv = b[sortKey] ?? "";
+    let av = a[sortKey] ?? "";
+    let bv = b[sortKey] ?? "";
+    if (sortKey === "account_created") {
+      av = av || "9999-99-99";
+      bv = bv || "9999-99-99";
+    }
     if (typeof av === "number" && typeof bv === "number") return (av - bv) * sortDir;
     return String(av).localeCompare(String(bv)) * sortDir;
   });

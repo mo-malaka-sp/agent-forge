@@ -338,9 +338,14 @@ export function buildOperatorAdoptionReport(
     }
   }
 
-  const allRows = [...rows.values()].sort((left, right) =>
-    left.cohortDate.localeCompare(right.cohortDate) || left.sandboxAccount.localeCompare(right.sandboxAccount),
-  );
+  const allRows = [...rows.values()].sort((left, right) => {
+    const leftCreated = left.accountCreatedAt ?? left.cohortDate;
+    const rightCreated = right.accountCreatedAt ?? right.cohortDate;
+    return (
+      leftCreated.localeCompare(rightCreated) ||
+      left.sandboxAccount.localeCompare(right.sandboxAccount)
+    );
+  });
   const excludedFromReport = allRows.filter((row) => isSandboxExcluded(row.sandboxAccount, excludedSandboxes)).length;
   const accounts = allRows.filter((row) => !isSandboxExcluded(row.sandboxAccount, excludedSandboxes));
 

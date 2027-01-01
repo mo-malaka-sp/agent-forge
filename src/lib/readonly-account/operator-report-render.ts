@@ -103,7 +103,15 @@ export function renderOperatorReportCsv(report: OperatorAdoptionReport): string 
 /** Flat table layout (legacy); API serves {@link import("./operator-report-v2-render").renderOperatorReportHtml} instead. */
 export function renderOperatorReportTableHtml(report: OperatorAdoptionReport): string {
   const links = report.asanaLinks;
-  const rows = report.accounts
+  const orderedAccounts = [...report.accounts].sort((left, right) => {
+    const leftCreated = left.accountCreatedAt ?? left.cohortDate;
+    const rightCreated = right.accountCreatedAt ?? right.cohortDate;
+    return (
+      leftCreated.localeCompare(rightCreated) ||
+      left.sandboxAccount.localeCompare(right.sandboxAccount)
+    );
+  });
+  const rows = orderedAccounts
     .map((row) => {
       const flags = row.flags.map((flag) => `<span class="badge">${escapeHtml(flag)}</span>`).join(" ");
       const taskCell = links
